@@ -169,6 +169,7 @@ Rules that exist because each one was a real failure:
 
 - **Nothing fails silently.** Every scheduling call returns a result the UI shows. A 503 (queue down) or 409 (subscription gone) is surfaced, never swallowed.
 - **The subscription must be live.** `ensurePushSubscription()` asks the browser for the current subscription on every load and replaces one bound to a different VAPID key than the server advertises (what a subscription carried over from a previous season is). On 409 it resubscribes and retries once. The service worker handles `pushsubscriptionchange`.
+- **One subscription repair at a time.** `ensurePushSubscription()` coalesces concurrent calls. The bootstrap, the timer and Settings all ask on load; without coalescing each read the same stale subscription and each replaced it.
 - **Job ids are unique per schedule** and the worker skips any job that is not the *current* one for its endpoint. (Keying jobs by endpoint made `add()` a silent no-op whenever the previous job still existed, which cancelled the next round's alert.)
 - **Sends are bounded and classified.** 20 in flight, 10 s socket timeout, 15 s cap. 429/408/5xx/network errors retry with backoff; 400/403/404/410 mark the endpoint dead so the client is told to resubscribe; other 4xx complete without retry.
 - **`TTL` is an hour, urgency high** — a dozing phone still gets the alert.

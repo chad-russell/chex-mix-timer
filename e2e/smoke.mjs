@@ -99,7 +99,14 @@ const stubPush = {
     let current = make(oldKey);
     PushManager.prototype.getSubscription = async function () {
       log.push("get");
-      return current;
+      // Answer with what was current WHEN ASKED, a moment later — as a real
+      // browser does: replacing a subscription is a round-trip, so callers
+      // that ask "at the same time" on load all get the same stale one. The
+      // app asks from more than one place; unless that is coalesced, each of
+      // them drops it.
+      const snapshot = current;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      return snapshot;
     };
     PushManager.prototype.subscribe = async function (init) {
       // Real browsers report applicationServerKey back as a base64 string.
