@@ -3,79 +3,86 @@ import { motion } from "framer-motion";
 import useDisplayMode from "../hooks/useDisplayMode";
 import useLocalStorage from "../hooks/useLocalStorage";
 import {
+  alertState,
+  isPushCapable,
+  onInstallStateChange,
+  type AlertState,
+} from "../lib/device";
+import {
   ensurePushSubscription,
   getSavedSubscription,
-  isPushCapable,
-  scheduleNext,
-  cancelScheduled,
+  sendTestAlert,
   unsubscribePush,
+  type PushFailure,
+  type TestResult,
 } from "../lib/push";
+
+const ALERT_LABEL: Record<AlertState, string> = {
+  ready: "Ready",
+  "needs-install": "Not installed (iOS needs Home Screen)",
+  default: "Not asked yet",
+  denied: "Blocked in browser settings",
+  unsupported: "Not supported here",
+};
+
+function testOutcome(result: TestResult | PushFailure): string {
+  if (result.ok) return "Test alert sent — it should appear in a few seconds.";
+  if (result.reason === "network") return "Could not reach the server (offline?).";
+  if (result.reason === "unavailable") return "Alerts are unavailable right now.";
+  return `The server rejected the test: ${result.detail ?? "unknown reason"}.`;
+}
 
 export default function Settings() {
   const { isStandalone, isIOS } = useDisplayMode();
-  const [permission, setPermission] = useState<NotificationPermission>(
-    ("Notification" in window
-      ? Notification.permission
-      : "default") as NotificationPermission,
-  );
+  const [alerts, setAlerts] = useState<AlertState>(() => alertState());
   const [status, setStatus] = useState<string>("");
   const [sub, setSub] = useState(() => getSavedSubscription());
   const [testMode, setTestMode] = useLocalStorage<boolean>("cfg_testMode", false);
 
+  // Permission and install state can change while the app is open (the
+  // user flips a system setting, or adds the app to the Home Screen).
   useEffect(() => {
-    setPermission(
-      ("Notification" in window
-        ? Notification.permission
-        : "default") as NotificationPermission,
-    );
+    const refresh = () => {
+      setAlerts(alertState());
+      setSub(getSavedSubscription());
+    };
+    document.addEventListener("visibilitychange", refresh);
+    const teardown = onInstallStateChange(refresh);
+    return () => {
+      document.removeEventListener("visibilitychange", refresh);
+      teardown();
+    };
   }, []);
 
-  // Auto-ensure subscription if already granted
   useEffect(() => {
-    if (permission === "granted") {
-      ensurePushSubscription().catch(() => {});
-    }
-  }, [permission]);
+    if (alerts !== "ready") return;
+    void ensurePushSubscription()
+      .then((fresh) => setSub(fresh ?? getSavedSubscription()))
+      .catch(() => undefined);
+  }, [alerts]);
 
   const canPush = isPushCapable();
 
   async function enableNotifications() {
     if (!("Notification" in window)) return;
-    const p = await Notification.requestPermission();
-    setPermission(p);
-    if (p === "granted") {
-      await ensurePushSubscription();
-      setSub(getSavedSubscription());
-      setStatus("Notifications enabled and subscription saved.");
+    const permission = await Notification.requestPermission();
+    setAlerts(alertState());
+    if (permission === "granted") {
+      setSub((await ensurePushSubscription().catch(() => null)) ?? getSavedSubscription());
+      setStatus("Notifications enabled. Send a test alert to check your volume.");
+    } else {
+      setStatus("Notifications were not enabled.");
     }
   }
 
-  async function testPush() {
-    if (!canPush) {
-      console.log(
-        "Push not supported in this browser/origin. Use a supported browser and ensure HTTPS.",
-      );
-      setStatus(
-        "Push not supported in this browser/origin. Use a supported browser and ensure HTTPS.",
-      );
-      return;
-    }
-    const s = await ensurePushSubscription();
-    if (!s) {
-      console.log("Subscription unavailable. Enable notifications first.");
-      setStatus("Subscription unavailable. Enable notifications first.");
-      return;
-    }
-    setSub(s);
-    const at = Date.now() + 5000;
-    console.log(`Scheduling push for Date: ${at}`);
-    await scheduleNext(at, "Chex Mix: Test", "This is a test push.");
-    setStatus("Scheduled test push in ~5s.");
+  async function testAlert() {
+    setStatus(testOutcome(await sendTestAlert()));
   }
 
-  async function cancelPush() {
-    await cancelScheduled();
-    setStatus("Cancelled any scheduled push.");
+  async function resubscribe() {
+    const fresh = await ensurePushSubscription({ force: true }).catch(() => null);
+    setSub(fresh ?? getSavedSubscription());
+    setStatus(fresh ? "Subscribed again with a fresh subscription." : "Could not subscribe this device.");
   }
 
   async function unsubscribeNotifications() {
@@ -108,32 +115,31 @@ export default function Settings() {
           </label>
         </div>
 
-<div className="p-3 rounded-xl border bg-green-50 border-green-200 text-black">
-<div>
-<span className="font-semibold">PWA installed:</span>{" "}
-{isStandalone ? "Yes" : "No"}
-</div>
-<div>
-<span className="font-semibold">Device:</span>{" "}
-{isIOS ? "iOS" : "Other"}
-</div>
-<div>
-<span className="font-semibold">Push capable:</span>{" "}
-{canPush ? "Yes" : "No"}
-</div>
-<div>
-<span className="font-semibold">Notification permission:</span>{" "}
-{permission}
-</div>
-<div>
-<span className="font-semibold">App Version:</span>{" "}
-{__APP_VERSION__}
-</div>
-<div className="truncate">
-<span className="font-semibold">Subscribed endpoint:</span>{" "}
-{sub?.endpoint ? new URL(sub.endpoint).host + " …" : "None"}
-</div>
-</div>
+        <div className="p-3 rounded-xl border bg-green-50 border-green-200 text-black">
+          <div>
+            <span className="font-semibold">PWA installed:</span>{" "}
+            {isStandalone ? "Yes" : "No"}
+          </div>
+          <div>
+            <span className="font-semibold">Device:</span>{" "}
+            {isIOS ? "iOS" : "Other"}
+          </div>
+          <div>
+            <span className="font-semibold">Push capable:</span>{" "}
+            {canPush ? "Yes" : "No"}
+          </div>
+          <div>
+            <span className="font-semibold">Alerts:</span> {ALERT_LABEL[alerts]}
+          </div>
+          <div>
+            <span className="font-semibold">App Version:</span>{" "}
+            {__APP_VERSION__}
+          </div>
+          <div className="truncate">
+            <span className="font-semibold">Subscribed endpoint:</span>{" "}
+            {sub?.endpoint ? new URL(sub.endpoint).host + " …" : "None"}
+          </div>
+        </div>
 
         {!isStandalone && isIOS && (
           <div className="p-3 bg-yellow-50 border-2 border-yellow-500 rounded-xl text-yellow-800">
@@ -142,7 +148,7 @@ export default function Settings() {
           </div>
         )}
 
-        {permission !== "granted" && (
+        {alerts === "default" && (
           <button
             className="btn btn-outline border-2 border-yellow-500 hover:bg-yellow-50 rounded-xl focus:outline-none focus:ring-2 focus:ring-yellow-400 text-yellow-700 w-full"
             onClick={enableNotifications}
@@ -151,20 +157,20 @@ export default function Settings() {
           </button>
         )}
 
-        {permission === "granted" && (
+        {alerts === "ready" && (
           <>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <button
                 className="btn btn-primary bg-green-500 border-2 border-green-600 hover:bg-green-600 text-white rounded-xl shadow-lg font-semibold w-full"
-                onClick={testPush}
+                onClick={testAlert}
               >
-                Send Test Push
+                Send Test Alert
               </button>
               <button
                 className="btn btn-secondary btn-outline border-2 border-green-500 hover:bg-green-50 rounded-xl focus:outline-none focus:ring-2 focus:ring-green-400 text-green-700 w-full"
-                onClick={cancelPush}
+                onClick={resubscribe}
               >
-                Cancel Scheduled
+                Resubscribe
               </button>
             </div>
             {sub && (
@@ -179,26 +185,29 @@ export default function Settings() {
         )}
 
         <button
-  className="btn btn-secondary btn-outline border-2 border-red-500 hover:bg-red-50 rounded-xl focus:outline-none focus:ring-2 focus:ring-red-400 text-red-700 w-full mt-3"
-  onClick={() => {
-    try {
-      localStorage.clear();
-    } catch {
-      // ignore
-    }
-    try {
-      navigator.vibrate?.(50);
-    } catch {
-      // ignore
-    }
-    // Reload to ensure all state resets to defaults
-    window.location.reload();
-  }}
->
-  Clear Local Storage
-</button>
-{status && (
-          <div className="p-3 text-sm text-green-800 bg-green-50 border border-green-200 rounded-xl">
+          className="btn btn-secondary btn-outline border-2 border-red-500 hover:bg-red-50 rounded-xl focus:outline-none focus:ring-2 focus:ring-red-400 text-red-700 w-full mt-3"
+          onClick={() => {
+            try {
+              localStorage.clear();
+            } catch {
+              // ignore
+            }
+            try {
+              navigator.vibrate?.(50);
+            } catch {
+              // ignore
+            }
+            // Reload to ensure all state resets to defaults
+            window.location.reload();
+          }}
+        >
+          Clear Local Storage
+        </button>
+        {status && (
+          <div
+            role="status"
+            className="p-3 text-sm text-green-800 bg-green-50 border border-green-200 rounded-xl"
+          >
             {status}
           </div>
         )}

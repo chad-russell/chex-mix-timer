@@ -1,27 +1,11 @@
 import { useEffect, useState } from "react";
+import { isIOS, isStandalone, onInstallStateChange } from "../lib/device";
 
-function getStandalone(): boolean {
-  // iOS Safari
-  const iosStandalone = (window.navigator as any).standalone === true;
-  // Standard display-mode media query
-  const mq = window.matchMedia?.("(display-mode: standalone)");
-  return iosStandalone || mq?.matches === true;
-}
-
-function getIsIOS(): boolean {
-  return /iPad|iPhone|iPod/.test(navigator.userAgent) && !(window as any).MSStream;
-}
-
+/** Display mode facts; see lib/device.ts for the detection rules. */
 export default function useDisplayMode() {
-  const [isStandalone, setIsStandalone] = useState<boolean>(getStandalone());
-  const isIOS = getIsIOS();
+  const [standalone, setStandalone] = useState<boolean>(() => isStandalone());
 
-  useEffect(() => {
-    const handler = () => setIsStandalone(getStandalone());
-    const mq = window.matchMedia?.("(display-mode: standalone)");
-    mq?.addEventListener?.("change", handler);
-    return () => mq?.removeEventListener?.("change", handler);
-  }, []);
+  useEffect(() => onInstallStateChange(() => setStandalone(isStandalone())), []);
 
-  return { isStandalone, isIOS } as const;
+  return { isStandalone: standalone, isIOS: isIOS() } as const;
 }
