@@ -20,8 +20,10 @@ keep it true.
 - **One source of truth:** `https://github.com/chad-russell/chex-mix-timer`
   (`main`). GitHub Actions is the only CI.
 - **Commits are authored as `Glen <glen@noreply.git.crussell.io>`**, the
-  household's agent identity, so history says who did the work. (The first
-  five commits of 2026-12-03 predate this rule and carry the owner's name.)
+  household's agent identity, so history says who did the work. This only
+  holds if PRs are rebase-merged (see "Making a change"); a squash is
+  authored as the owner. The agent opens the PR with the owner's GitHub
+  login, because that is the only credential on bee.
 - **Tool state is never committed.** `.crush/`, `.codex/`, `.cursor/`,
   `.opencode/` and friends are gitignored. They are machine-local; a
   committed `.crush/crush.db` is how a VAPID key once reached this public
@@ -48,9 +50,15 @@ npm ci
    app in a browser) on every PR. The two image builds run only when the
    image inputs changed (`.github/scripts/image-inputs-changed.sh` decides,
    and fails open).
-3. Merge once CI is green — squash, as one commit per PR, so `main` reads
-   as a list of changes. (A multi-commit squash is authored by whoever
-   opened the PR, not by the commits' author.)
+3. Merge once CI is green:
+
+       gh pr merge <n> --repo chad-russell/chex-mix-timer --rebase --delete-branch
+
+   Rebase, not squash. `main` stays a linear list of changes and each commit
+   keeps its author. **Do not squash:** GitHub authors a squash commit as
+   whoever opened the PR — the owner's login — even for a single-commit PR,
+   which erases the fact that an agent did the work (`c8299bb`, 2026-12-04,
+   was meant to be Glen's).
 
 **Who may merge.** Agents may merge their own PR once CI is green, for:
 docs; tests; CI and tooling; dependency updates; and app changes that come
