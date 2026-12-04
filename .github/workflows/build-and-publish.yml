@@ -55,8 +55,8 @@ jobs:
 
       - name: Start the stack
         run: |
-          node scripts/vapid-keys.mjs ./vapid.env
-          docker compose up -d --build --wait
+          node scripts/vapid-keys.mjs .env
+          docker compose --env-file .env up -d --build --wait
 
       - run: npm run e2e
 

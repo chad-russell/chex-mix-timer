@@ -58,7 +58,7 @@ Rules that exist because each one was a real failure:
 
 `VAPID_PUBLIC_KEY` is a 65-byte uncompressed P-256 point and `VAPID_PRIVATE_KEY` is the **raw 32-byte scalar**, both base64url — exactly what web-push's `Buffer.from(privateKey, "base64url")` expects.
 
-- Generate with `node scripts/vapid-keys.mjs ./vapid.env`. It **proves** the pair before writing: the scalar derives to the point, and a real web-push VAPID header verifies under the public key.
+- Generate with `node scripts/vapid-keys.mjs .env`. It **proves** the pair before writing: the scalar derives to the point, and a real web-push VAPID header verifies under the public key.
 - Prove an existing pair with `node scripts/vapid-keys.mjs --verify ./vapid.env`.
 - The backend runs the same check at boot and refuses to start on a bad pair.
 - **Never slice a private scalar off the tail of a PKCS#8/DER export.** On current Node that export ends with the *public* key. A pair made that way has perfect-looking shapes and signs nothing; it 403'd every push in production for an hour on 2026-12-03.

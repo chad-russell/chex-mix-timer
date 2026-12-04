@@ -12,6 +12,9 @@ dist
 dist-ssr
 *.local
 
+# VAPID keys for `docker compose up` — never commit a real pair
+.env
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
