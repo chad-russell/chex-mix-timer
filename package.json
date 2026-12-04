@@ -1,7 +1,7 @@
 {
   "name": "chex-mix-timer",
   "private": true,
-  "version": "0.0.10",
+  "version": "0.0.11",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -9,6 +9,8 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "server:build": "tsc -p server/tsconfig.json",
+    "server:test": "npm run server:build && node --test \"server/test/*.test.mjs\"",
+    "e2e": "node e2e/smoke.mjs",
     "server:start": "node server/dist/index.js",
     "server:dev": "sh -c 'npm run server:build -- --watch & while [ ! -f server/dist/index.js ]; do sleep 0.2; done; node --watch server/dist/index.js'"
   },
@@ -16,6 +18,7 @@
     "bullmq": "^5.16.0",
     "cors": "^2.8.5",
     "express": "^4.19.2",
+    "express-rate-limit": "^8.7.5",
     "framer-motion": "^12.23.12",
     "ioredis": "^5.4.1",
     "lucide-react": "^0.542.0",
@@ -25,14 +28,14 @@
     "zod": "^3.23.8"
   },
   "devDependencies": {
+    "@eslint/js": "^9.33.0",
+    "@tailwindcss/postcss": "^4.1.13",
     "@types/cors": "^2.8.17",
     "@types/express": "^4.17.21",
     "@types/node": "^22.7.4",
-    "@types/web-push": "^3.6.4",
-    "@eslint/js": "^9.33.0",
-    "@tailwindcss/postcss": "^4.1.13",
     "@types/react": "^19.1.10",
     "@types/react-dom": "^19.1.7",
+    "@types/web-push": "^3.6.4",
     "@vitejs/plugin-basic-ssl": "^2.1.0",
     "@vitejs/plugin-react": "^5.0.0",
     "autoprefixer": "^10.4.21",
