@@ -13,12 +13,12 @@ procs:
     cwd: .
     cmd: ["pnpm", "run", "server:dev"]
     env:
-      # Update these with your local values
+      # VAPID keys: generate your own (scripts/vapid-keys.mjs). A real pair
+# used to live here in the public repo; it was removed 2026-12-03.
       REDIS_URL: redis://localhost:6379
-      VAPID_PUBLIC_KEY: BGpviRcstRBqjCSjDX3rm4AhAzck48BL9EH0T8LhjPi2PuWG2An3p3DmZ2U3iKSl4UF_qX61qDTTdtUcobkwXwM
-      VAPID_PRIVATE_KEY: hDif0NHU_dobQjn4DaifUEEgJmgyU9A9ldXoQh-f59c
+      VAPID_PUBLIC_KEY: <public key from `node scripts/vapid-keys.mjs ./vapid.env`>
+      VAPID_PRIVATE_KEY: <private key — never commit one>
       PORT: "8080"
-      # SCHEDULE_API_KEY: optional-secret
 
   frontend:
     cwd: .

@@ -7,7 +7,61 @@ on:
     branches: [ main ]
 
 jobs:
+  # Everything the images must get right, checked before anything is built:
+  # lint, the production build, and the push scheduler's integration suite
+  # (real Redis, real server process, a local fake push service).
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
+      - run: npm run server:test
+
+  # The real client bundle against the real server, in a real browser
+  # engine: service worker, audio gesture, alarm UI, push-subscription
+  # repair. Builds the same images the jobs below publish and brings the
+  # stack up exactly as docker-compose.yml describes.
+  e2e:
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+      - run: npm i --no-save playwright && npx playwright install chromium
+
+      - name: Start the stack
+        run: |
+          node scripts/vapid-keys.mjs ./vapid.env
+          docker compose up -d --build --wait
+
+      - run: npm run e2e
+
   build-frontend:
+    needs: [verify, e2e]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -43,6 +97,7 @@ jobs:
         cache-to: type=gha,mode=max
 
   build-backend:
+    needs: [verify, e2e]
     runs-on: ubuntu-latest
     permissions:
       contents: read

@@ -1,8 +1,16 @@
-FROM node:20-alpine AS builder
+# syntax=docker/dockerfile:1
+# Static frontend served by nginx, which also proxies /api/ to the
+# backend container (found by the DNS name "backend"). Built by GitHub
+# Actions into ghcr.io/chad-russell/chex-mix-timer-frontend; on bees it
+# is the chex-mix-timer-frontend quadlet, publishing :8732.
+FROM node:22-alpine AS builder
 
 WORKDIR /app
 
+# Use .dockerignore to keep the build context (and this layer) free of
+# host node_modules, dist and .git.
 COPY package*.json ./
+COPY package-lock.json ./
 RUN npm ci
 
 COPY . .
