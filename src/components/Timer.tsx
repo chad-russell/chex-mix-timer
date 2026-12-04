@@ -1,194 +1,71 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import { Play, Pause, StepForward, StepBack, Bell } from "lucide-react";
 import useLocalStorage from "../hooks/useLocalStorage";
-import useDisplayMode from "../hooks/useDisplayMode";
+import { alertState, onInstallStateChange, type AlertState } from "../lib/device";
 import {
+  cancelAlarm,
   ensurePushSubscription,
-  scheduleNext,
-  cancelScheduled,
+  scheduleAlarm,
+  sendTestAlert,
+  type PushFailure,
+  type ScheduleResult,
+  type TestResult,
 } from "../lib/push";
+import {
+  onMediaAction,
+  playAlarm,
+  stopAlarm,
+  unlockAudio,
+  type AlarmSound,
+} from "../lib/audio";
+import { onServiceWorkerMessage, showLocalNotification } from "../lib/serviceWorker";
 
-// Type definition for the WakeLockSentinel
+// The Screen Wake Lock API, which the DOM lib does not describe yet.
 interface WakeLockSentinel extends EventTarget {
   release(): Promise<void>;
   readonly type: "screen";
 }
 
-function useInterval(callback: () => void, delay: number | null) {
-  const savedCallback = useRef(callback);
-  useEffect(() => {
-    savedCallback.current = callback;
-  }, [callback]);
-  useEffect(() => {
-    if (delay === null) return;
-    const id = setInterval(() => savedCallback.current(), delay);
-    return () => clearInterval(id);
-  }, [delay]);
+interface WakeLock {
+  request(type: "screen"): Promise<WakeLockSentinel>;
 }
 
-let audioContext: AudioContext | null = null;
-let oscillator: OscillatorNode | null = null;
-let gainNode: GainNode | null = null;
+type AlertNote = { tone: "ok" | "warn" | "bad"; text: string };
 
-// HTML5 audio element for alarm sound effect (jingle bells)
-const ALARM_AUDIO_SRC = "/audio/stir-it-up.mp3";
-let sharedAlarmAudio: HTMLAudioElement | null = null;
+// Same object for the lifetime of the page.
+const wakeLockApi = (navigator as Navigator & { wakeLock?: WakeLock }).wakeLock;
 
-function startBeep(enabled: boolean) {
-  if (!enabled) return;
-  try {
-    if (audioContext && oscillator) {
-      stopBeep(); // Stop any existing beep before starting a new one
-    }
+const describe = (error: unknown) =>
+  error instanceof Error ? `${error.name}, ${error.message}` : String(error);
 
-    audioContext = new (window.AudioContext ||
-      (window as any).webkitAudioContext)();
-    oscillator = audioContext.createOscillator();
-    gainNode = audioContext.createGain();
+const NOTE_STYLE: Record<AlertNote["tone"], string> = {
+  ok: "bg-green-50 border-green-500 text-green-800",
+  warn: "bg-yellow-50 border-yellow-500 text-yellow-800",
+  bad: "bg-red-50 border-red-500 text-red-800",
+};
 
-    oscillator.type = "sine";
-    oscillator.frequency.value = 880;
-    oscillator.connect(gainNode);
-    gainNode.connect(audioContext.destination);
-    gainNode.gain.setValueAtTime(0.0001, audioContext.currentTime);
-    gainNode.gain.exponentialRampToValueAtTime(
-      0.4,
-      audioContext.currentTime + 0.01,
-    );
-    oscillator.start();
-  } catch (e) {
-    console.error("Error starting beep:", e);
-    // Silently ignore audio errors
+const KEEP_SCREEN_ON = "Keep this screen on to hear the alarm.";
+
+// Every failure is said out loud. The first version swallowed all of
+// these, so a timer running with no alert behind it looked exactly like
+// one that had one.
+function noteFor(
+  result: ScheduleResult | TestResult | PushFailure,
+  context: "alarm" | "test",
+): AlertNote {
+  if (result.ok) {
+    return context === "test"
+      ? { tone: "ok", text: "Test alert sent — it should appear in a few seconds. Check your volume." }
+      : { tone: "ok", text: "Alert scheduled — you can lock your phone until the round ends." };
   }
-}
-
-function stopBeep() {
-  if (oscillator) {
-    try {
-      gainNode?.gain.exponentialRampToValueAtTime(
-        0.0001,
-        audioContext!.currentTime + 0.2,
-      );
-      oscillator.stop(audioContext!.currentTime + 0.22);
-      oscillator.disconnect();
-      gainNode?.disconnect();
-      audioContext?.close();
-    } catch (e) {
-      console.error("Error stopping beep:", e);
-    } finally {
-      oscillator = null;
-      gainNode = null;
-      audioContext = null;
-    }
+  if (result.reason === "network") {
+    return { tone: "warn", text: "You look offline, so no alert could be scheduled. Keep this screen on." };
   }
-}
-
-function ensureAlarmAudio() {
-  if (!sharedAlarmAudio) {
-    const el = new Audio(ALARM_AUDIO_SRC);
-    el.loop = true;
-    el.preload = "auto";
-    el.crossOrigin = "anonymous";
-    el.volume = 0.9;
-    sharedAlarmAudio = el;
+  if (result.reason === "unavailable") {
+    return { tone: "warn", text: "Alerts are unavailable right now. Keep this screen on to hear the alarm." };
   }
-  return sharedAlarmAudio;
-}
-
-function waitForPlaying(
-  el: HTMLAudioElement,
-  timeoutMs = 1200,
-): Promise<boolean> {
-  return new Promise((resolve) => {
-    let settled = false;
-    const onPlaying = () => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      resolve(true);
-    };
-    const onTimeUpdate = () => {
-      if (settled) return;
-      if (el.currentTime > 0 && !el.paused) {
-        settled = true;
-        cleanup();
-        resolve(true);
-      }
-    };
-    const onError = () => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      resolve(false);
-    };
-    const cleanup = () => {
-      el.removeEventListener("playing", onPlaying);
-      el.removeEventListener("timeupdate", onTimeUpdate);
-      el.removeEventListener("error", onError);
-    };
-    el.addEventListener("playing", onPlaying, { once: true });
-    el.addEventListener("timeupdate", onTimeUpdate);
-    el.addEventListener("error", onError, { once: true });
-    setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      resolve(!el.paused && el.currentTime > 0);
-    }, timeoutMs);
-  });
-}
-
-async function startAlarmSound(enabled: boolean): Promise<boolean> {
-  if (!enabled) return false;
-  try {
-    const el = ensureAlarmAudio();
-    // ensure volume
-    el.volume = 0.9;
-    try {
-      await el.play();
-    } catch (err) {
-      // Autoplay likely blocked
-      return false;
-    }
-    const ok = await waitForPlaying(el);
-    if (!ok) return false;
-    if ("mediaSession" in navigator) {
-      try {
-        // @ts-ignore - MediaSession may not be fully typed in TS lib
-        navigator.mediaSession.metadata = new window.MediaMetadata({
-          title: "Chex Mix Timer",
-          artist: "Timer",
-          album: "Chex Mix",
-        });
-        // @ts-ignore
-        navigator.mediaSession.playbackState = "playing";
-      } catch {}
-    }
-    return true;
-  } catch {
-    // Fallback to WebAudio beep if possible
-    startBeep(enabled);
-    return false;
-  }
-}
-
-function stopAlarmSound() {
-  try {
-    sharedAlarmAudio?.pause();
-    if (sharedAlarmAudio) {
-      sharedAlarmAudio.currentTime = 0;
-    }
-  } catch {
-    // no-op
-  }
-  if ("mediaSession" in navigator) {
-    try {
-      // @ts-ignore
-      navigator.mediaSession.playbackState = "none";
-    } catch {}
-  }
-  stopBeep();
+  return { tone: "bad", text: "The alert was rejected, so it will not arrive. Keep this screen on." };
 }
 
 function formatTime(ms: number) {
@@ -201,18 +78,16 @@ function formatTime(ms: number) {
 }
 
 export default function Timer() {
-  const { isStandalone, isIOS } = useDisplayMode();
+  const [alerts, setAlerts] = useState<AlertState>(() => alertState());
+  const [alertNote, setAlertNote] = useState<AlertNote | null>(null);
+  // What the last attempt to ring achieved: the song, the fallback beep,
+  // or nothing (the browser wants a tap first).
+  const [alarmSound, setAlarmSound] = useState<AlarmSound>(null);
+
   const [totalRounds] = useState(4);
   const [intervalMinutes] = useState(15);
   const [testMode] = useLocalStorage<boolean>("cfg_testMode", false);
   const [soundEnabled] = useLocalStorage<boolean>("cfg_sound", true);
-  const [notifyEnabled, setNotifyEnabled] = useLocalStorage<boolean>(
-    "cfg_notify",
-    true,
-  );
-  const [notificationPermission, setNotificationPermission] = useState(
-    "Notification" in window ? Notification.permission : "default",
-  );
 
   const [currentRound, setCurrentRound] = useLocalStorage<number>(
     "state_currentRound",
@@ -236,51 +111,73 @@ export default function Timer() {
     "state_alarmSilenced",
     false,
   );
-  const [isAudioPlaying, setIsAudioPlaying] = useState(false);
 
   const wakeLock = useRef<WakeLockSentinel | null>(null);
 
-  const acquireWakeLock = async () => {
-    if ("wakeLock" in navigator) {
-      try {
-        wakeLock.current = await (navigator.wakeLock as any).request("screen");
-      } catch (err: any) {
-        console.error(`Wake Lock request failed: ${err.name}, ${err.message}`);
-      }
+  // Stable identities, so the deadline effect below can depend on them.
+  const acquireWakeLock = useCallback(async () => {
+    if (!wakeLockApi) return;
+    try {
+      wakeLock.current = await wakeLockApi.request("screen");
+    } catch (error) {
+      console.warn(`Wake Lock unavailable: ${describe(error)}`);
     }
-  };
+  }, []);
 
-  const releaseWakeLock = async () => {
-    if (wakeLock.current) {
-      try {
-        await wakeLock.current.release();
-        wakeLock.current = null;
-      } catch (err: any) {
-        console.error(`Wake Lock release failed: ${err.name}, ${err.message}`);
-      }
+  const releaseWakeLock = useCallback(async () => {
+    if (!wakeLock.current) return;
+    try {
+      await wakeLock.current.release();
+      wakeLock.current = null;
+    } catch (error) {
+      console.warn(`Wake Lock release failed: ${describe(error)}`);
     }
-  };
+  }, []);
 
+  // A page coming back from the background — screen unlocked, tab
+  // refocused, restored from back-forward cache, or woken by a tap on the
+  // notification — re-reads the clock first. On phones the page is frozen
+  // while hidden, so the interval has not run for a while and the round
+  // may already be over.
   useEffect(() => {
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === "visible") {
-        if (wakeLock.current !== null) {
-          acquireWakeLock();
-        }
-        if (timerEnded && !alarmSilenced) {
-          // Try to restart audio when app returns to foreground
-          startAlarmSound(soundEnabled).then((ok) => {
-            if (ok) setIsAudioPlaying(true);
-          });
-        }
-      }
+    const refresh = () => {
+      setNow(Date.now());
+      setAlerts(alertState());
     };
-    document.addEventListener("visibilitychange", handleVisibilityChange);
+    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("pageshow", refresh);
+    window.addEventListener("focus", refresh);
+    const teardown = onInstallStateChange(refresh);
     return () => {
-      document.removeEventListener("visibilitychange", handleVisibilityChange);
-      releaseWakeLock();
+      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("pageshow", refresh);
+      window.removeEventListener("focus", refresh);
+      teardown();
     };
-  }, [timerEnded, alarmSilenced, soundEnabled]);
+  }, []);
+
+  // Keep the push subscription honest: ask the browser for the live one
+  // on load and replace any that is bound to a key the server no longer
+  // uses — exactly what a subscription carried over from last season is.
+  useEffect(() => {
+    if (alerts === "ready") void ensurePushSubscription().catch(() => undefined);
+  }, [alerts]);
+
+  // Messages from the service worker: a tap on the notification, or the
+  // browser having rotated the subscription under us.
+  useEffect(
+    () =>
+      onServiceWorkerMessage((data) => {
+        const message = (data ?? {}) as { type?: string };
+        if (message.type !== "alarm-click" && message.type !== "push-subscription-changed") return;
+        setNow(Date.now());
+        const pending = running && endTime !== null && endTime > 0;
+        if (message.type === "push-subscription-changed" && pending && endTime !== null) {
+          void scheduleAlarm(endTime, "Time to mix!", `Round ${currentRound} finished`);
+        }
+      }),
+    [running, endTime, currentRound],
+  );
 
   const intervalMs = testMode ? 10 * 1000 : intervalMinutes * 60 * 1000;
   const remaining = endTime ? endTime - now : intervalMs;
@@ -292,8 +189,15 @@ export default function Timer() {
     return Math.min(100, Math.max(0, pct));
   }, [remaining, endTime, intervalMs]);
 
-  useInterval(() => setNow(Date.now()), running && !timerEnded ? 200 : null);
+  const ticking = running && !timerEnded;
+  useEffect(() => {
+    if (!ticking) return;
+    const id = setInterval(() => setNow(Date.now()), 200);
+    return () => clearInterval(id);
+  }, [ticking]);
 
+  // The round is over the moment the clock says so. An absolute time, so
+  // sleeping, freezing and backgrounding cannot make it drift.
   useEffect(() => {
     if (!running || endTime === null) return;
     if (remaining <= 0) {
@@ -302,68 +206,109 @@ export default function Timer() {
       setRunning(false);
       setTimerEnded(true);
       setAlarmSilenced(false);
-      releaseWakeLock();
+      void releaseWakeLock();
     }
-  }, [running, endTime, remaining, soundEnabled, notifyEnabled, currentRound]);
+  }, [running, endTime, remaining, soundEnabled, setRunning, setTimerEnded, setAlarmSilenced, releaseWakeLock]);
+
+  // If the page is merely hidden — not frozen — its JavaScript is still
+  // running and will play the song from the background. Say why on screen
+  // too, under the same tag the service worker uses, so a push arriving
+  // on top replaces this instead of stacking a second notification.
+  useEffect(() => {
+    if (!timerEnded || document.visibilityState === "visible") return;
+    void showLocalNotification(`Round ${currentRound} over!`, "Time to mix and put back in the oven!");
+  }, [timerEnded, currentRound]);
+
+  const silenceAlarm = useCallback(() => {
+    stopAlarm();
+    setAlarmSilenced(true);
+    setAlarmSound(null);
+  }, [setAlarmSilenced]);
+
+  const retryAlarm = useCallback(
+    () =>
+      void playAlarm().then((sound) => {
+        if (sound) setAlarmSound(sound);
+      }),
+    [],
+  );
+
+  // Lock-screen and headset controls while the alarm rings.
+  useEffect(() => {
+    onMediaAction({ play: retryAlarm, stop: silenceAlarm });
+  }, [retryAlarm, silenceAlarm]);
+
+  const alarmDue = timerEnded && !alarmSilenced && soundEnabled;
+  useEffect(() => {
+    if (!alarmDue) {
+      stopAlarm();
+      setAlarmSound(null);
+      return;
+    }
+    let current = true;
+    void playAlarm().then((sound) => {
+      if (current) setAlarmSound(sound);
+    });
+    return () => {
+      current = false;
+    };
+  }, [alarmDue]);
 
   useEffect(() => {
-    if (timerEnded && !alarmSilenced && soundEnabled) {
-      const playSound = async () => {
-        const ok = await startAlarmSound(soundEnabled);
-        setIsAudioPlaying(ok);
-        if (ok) navigator.vibrate?.([200, 100, 200]);
-      };
-      playSound();
-    } else {
-      stopAlarmSound();
-      setIsAudioPlaying(false);
-    }
-  }, [timerEnded, alarmSilenced, soundEnabled]);
+    if (alarmSound) navigator.vibrate?.([200, 100, 200]);
+  }, [alarmSound]);
 
-  function silenceAlarm() {
-    stopAlarmSound();
-    setAlarmSilenced(true);
-    setIsAudioPlaying(false);
+  // When the browser refused (null) the alarm is one tap away: the first
+  // tap, key press, or return to the foreground anywhere tries again. The
+  // gesture handler that unlocks audio runs first (capture phase, wired at
+  // app start), so this play() lands on an unlocked element.
+  useEffect(() => {
+    if (!alarmDue || alarmSound) return;
+    const retry = () => void playAlarm().then((sound) => setAlarmSound(sound));
+    const events = ["pointerdown", "keydown", "touchend", "visibilitychange", "pageshow", "focus"] as const;
+    for (const type of events) window.addEventListener(type, retry, { capture: true, passive: true });
+    return () => {
+      for (const type of events) window.removeEventListener(type, retry, true);
+    };
+  }, [alarmDue, alarmSound]);
+
+  function armAlert(at: number, round: number) {
+    void scheduleAlarm(at, "Time to mix!", `Round ${round} finished`).then((result) =>
+      setAlertNote(noteFor(result, "alarm")),
+    );
   }
 
-  function requestNotificationPermission() {
+  async function enableNotifications() {
     if (!("Notification" in window)) return;
-    Notification.requestPermission().then((permission) => {
-      setNotificationPermission(permission);
-      setNotifyEnabled(permission === "granted");
-      if (permission === "granted") {
-        ensurePushSubscription().catch(() => {});
-      }
-    });
+    setAlerts(alertState());
+    const permission = await Notification.requestPermission();
+    setAlerts(alertState());
+    if (permission !== "granted") return;
+    const subscription = await ensurePushSubscription().catch(() => null);
+    setAlertNote(
+      subscription
+        ? { tone: "ok", text: "Notifications on. Send a test alert to check your volume." }
+        : { tone: "warn", text: "Permission granted, but this device could not be subscribed." },
+    );
   }
 
+  async function testAlert() {
+    setAlertNote(noteFor(await sendTestAlert(), "test"));
+  }
+
+  // unlockAudio() is the first thing each of these does, synchronously: it
+  // is the user gesture that buys the right to play the song later —
+  // possibly after the screen has been off for ten minutes.
   function startTimer() {
     if (running) return;
+    unlockAudio();
+    setAlertNote(null);
     setEndTime(Date.now() + intervalMs);
     setRunning(true);
     setTimerEnded(false);
-    stopAlarmSound();
-    acquireWakeLock();
-    if (notifyEnabled) {
-      const at = Date.now() + intervalMs;
-      scheduleNext(at, "Time to mix!", `Round ${currentRound} finished`).catch(
-        () => {},
-      );
-    }
-    try {
-      const el = ensureAlarmAudio();
-      const prevMuted = el.muted;
-      el.muted = true;
-      el.play()
-        .then(() => {
-          el.pause();
-          el.currentTime = 0;
-          el.muted = prevMuted;
-        })
-        .catch(() => {
-          el.muted = prevMuted;
-        });
-    } catch {}
+    stopAlarm();
+    void acquireWakeLock();
+    if (alerts === "ready") armAlert(Date.now() + intervalMs, currentRound);
   }
 
   function pauseTimer() {
@@ -371,87 +316,69 @@ export default function Timer() {
     const left = Math.max(0, endTime - Date.now());
     setEndTime(-left);
     setRunning(false);
-    stopAlarmSound();
-    releaseWakeLock();
-    cancelScheduled().catch(() => {});
+    stopAlarm();
+    void releaseWakeLock();
+    setAlertNote(null);
+    void cancelAlarm();
   }
 
   function resumeTimer() {
     if (running || endTime === null) return;
+    unlockAudio();
+    setAlertNote(null);
     const snapshot = endTime < 0 ? -endTime : intervalMs;
-    setEndTime(Date.now() + snapshot);
+    const at = Date.now() + snapshot;
+    setEndTime(at);
     setRunning(true);
     setTimerEnded(false);
-    stopAlarmSound();
-    acquireWakeLock();
-    if (notifyEnabled) {
-      const at = Date.now() + snapshot;
-      scheduleNext(at, "Time to mix!", `Round ${currentRound} finished`).catch(
-        () => {},
-      );
-    }
-    try {
-      const el = ensureAlarmAudio();
-      const prevMuted = el.muted;
-      el.muted = true;
-      el.play()
-        .then(() => {
-          el.pause();
-          el.currentTime = 0;
-          el.muted = prevMuted;
-        })
-        .catch(() => {
-          el.muted = prevMuted;
-        });
-    } catch {}
+    stopAlarm();
+    void acquireWakeLock();
+    if (alerts === "ready") armAlert(at, currentRound);
   }
 
   function startNextRound() {
-    stopAlarmSound();
+    unlockAudio();
+    stopAlarm();
+    setAlertNote(null);
     setTimerEnded(false);
     setAlarmSilenced(false);
     if (currentRound < totalRounds) {
-      setCurrentRound(currentRound + 1);
-      setEndTime(Date.now() + intervalMs);
+      const round = currentRound + 1;
+      const at = Date.now() + intervalMs;
+      setCurrentRound(round);
+      setEndTime(at);
       setRunning(true);
-      acquireWakeLock();
-      if (notifyEnabled) {
-        const at = Date.now() + intervalMs;
-        scheduleNext(
-          at,
-          "Time to mix!",
-          `Round ${currentRound + 1} finished`,
-        ).catch(() => {});
-      }
+      void acquireWakeLock();
+      if (alerts === "ready") armAlert(at, round);
     } else {
       setRunning(false);
       setEndTime(null);
       setCurrentRound(1);
-      releaseWakeLock();
-      cancelScheduled().catch(() => {});
+      void releaseWakeLock();
+      void cancelAlarm();
     }
   }
 
   function prevRound() {
-    stopAlarmSound();
+    stopAlarm();
     setTimerEnded(false);
     setAlarmSilenced(false);
     setCurrentRound((r) => Math.max(1, r - 1));
     setEndTime(null);
     setRunning(false);
-    releaseWakeLock();
-    cancelScheduled().catch(() => {});
+    void releaseWakeLock();
+    void cancelAlarm();
   }
 
   function nextRound() {
-    stopAlarmSound();
+    stopAlarm();
     setTimerEnded(false);
     setAlarmSilenced(false);
     setCurrentRound((r) => Math.min(totalRounds, r + 1));
     setEndTime(null);
     setRunning(false);
-    releaseWakeLock();
-    cancelScheduled().catch(() => {});
+    void releaseWakeLock();
+    void cancelAlarm();
   }
 
   const isPausedSnapshot = !running && (endTime ?? 0) < 0;
@@ -470,7 +397,10 @@ export default function Timer() {
           <h2 className="text-5xl font-bold text-green-800 mb-6">
             Round {currentRound} Over!
           </h2>
-          {isAudioPlaying ? (
+          <div className="text-xl md:text-2xl font-semibold text-yellow-800 mb-6 text-center">
+            Time to mix and put back in the oven!
+          </div>
+          {alarmSound ? (
             <button
               className="btn btn-primary bg-green-500 border-2 border-green-600 hover:bg-green-600 text-white rounded-xl shadow-lg font-semibold focus:outline-none focus:ring-2 focus:ring-green-400 btn-lg text-2xl"
               onClick={silenceAlarm}
@@ -480,20 +410,26 @@ export default function Timer() {
           ) : (
             <button
               className="btn btn-primary bg-yellow-500 border-2 border-yellow-600 hover:bg-yellow-600 text-white rounded-xl shadow-lg font-semibold focus:outline-none focus:ring-2 focus:ring-yellow-400 btn-lg text-2xl"
-              onClick={() => {
-                startAlarmSound(soundEnabled).then((ok) => {
-                  setIsAudioPlaying(ok);
-                  if (ok) navigator.vibrate?.([200, 100, 200]);
-                });
-              }}
+              onClick={retryAlarm}
             >
-              Play Song
+              <Play className="text-white" size={22} /> Play Song
             </button>
           )}
-          {!isAudioPlaying && (
+          {!alarmSilenced && (
+            <button
+              className="btn btn-secondary btn-outline border-2 border-green-500 hover:bg-green-50 rounded-xl focus:outline-none focus:ring-2 focus:ring-green-400 text-green-700 mt-6"
+              onClick={startNextRound}
+            >
+              {currentRound < totalRounds
+                ? `Start Round ${currentRound + 1}`
+                : "Restart Timer"}
+            </button>
+          )}
+          {alarmSound === null && (
             <div className="mt-4 text-yellow-800 bg-yellow-50 border-2 border-yellow-500 rounded-xl p-3 text-center">
-              If you don’t hear audio, tap “Play Alarm”, turn up the volume, and
-              ensure Silent Mode is off.
+              Your phone blocked auto-play — this happens when the app is
+              opened from a notification. Tap anywhere to play the song, and
+              check Silent Mode and volume.
             </div>
           )}
         </div>
@@ -608,24 +544,6 @@ export default function Timer() {
               </button>
             )}
 
-            {timerEnded && currentRound < totalRounds && (
-              <button
-                className="btn btn-primary bg-green-500 border-2 border-green-600 hover:bg-green-600 text-white rounded-xl shadow-lg font-semibold focus:outline-none focus:ring-2 focus:ring-green-400"
-                onClick={startNextRound}
-              >
-                Start Next Round
-              </button>
-            )}
-
-            {timerEnded && currentRound >= totalRounds && (
-              <button
-                className="btn btn-primary bg-green-500 border-2 border-green-600 hover:bg-green-600 text-white rounded-xl shadow-lg font-semibold focus:outline-none focus:ring-2 focus:ring-green-400"
-                onClick={startNextRound} // This will reset the timer
-              >
-                Restart Timer
-              </button>
-            )}
-
             <button
               className="btn btn-secondary btn-outline border-2 border-green-500 hover:bg-green-50 rounded-xl focus:outline-none focus:ring-2 focus:ring-green-400 text-green-700 disabled:border-gray-300 disabled:text-gray-400 disabled:bg-gray-100"
               onClick={nextRound}
@@ -634,40 +552,65 @@ export default function Timer() {
               <StepForward className="inline" size={18} /> Next
             </button>
           </div>
-          {timerEnded && (
-            <motion.div
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              className="mt-6 p-4 bg-yellow-100 border-2 border-yellow-500 rounded-xl text-center text-yellow-800 font-semibold text-lg"
-            >
-              Time to mix and put back in the oven!
-            </motion.div>
-          )}
         </div>
       </div>
-      {notificationPermission !== "granted" && (
-        <div className="mt-6">
-          {isIOS && !isStandalone ? (
-            <div className="p-3 bg-yellow-50 border-2 border-yellow-500 rounded-xl text-yellow-800 text-sm">
-              <div className="font-semibold mb-1">
-                Want alerts with sound on iPhone?
-              </div>
-              <div>
-                Add this app to your Home Screen first (Share → Add to Home
-                Screen), then open it from there and enable notifications.
-              </div>
-            </div>
-          ) : (
+
+      <div className="mt-6 space-y-3">
+        {alertNote && (
+          <div
+            role="status"
+            className={`p-3 rounded-xl border-2 text-sm ${NOTE_STYLE[alertNote.tone]}`}
+          >
+            {alertNote.text}
+          </div>
+        )}
+
+        {alerts === "ready" && (
+          <div className="flex items-center justify-between gap-3 p-3 bg-green-50 border-2 border-green-500 rounded-xl text-green-800 text-sm">
+            <span>🔔 Alerts on — you can lock your phone until the round ends.</span>
             <button
-              className="btn btn-outline border-2 border-yellow-500 hover:bg-yellow-50 rounded-xl focus:outline-none focus:ring-2 focus:ring-yellow-400 text-yellow-700 w-full"
-              onClick={requestNotificationPermission}
+              className="btn btn-sm btn-outline border-2 border-green-500 hover:bg-green-100 focus:outline-none focus:ring-2 focus:ring-green-400 text-green-700 whitespace-nowrap"
+              onClick={testAlert}
             >
-              <Bell className="inline mr-2" size={18} />
-              Enable Notifications
+              Test alert
             </button>
-          )}
-        </div>
-      )}
+          </div>
+        )}
+
+        {alerts === "needs-install" && (
+          <div className="p-3 bg-yellow-50 border-2 border-yellow-500 rounded-xl text-yellow-800 text-sm">
+            <div className="font-semibold mb-1">Want alerts with sound on iPhone?</div>
+            <div>
+              Add this app to your Home Screen (Share → Add to Home Screen),
+              open it from there, then enable notifications. Until then, keep
+              this screen on to hear the alarm.
+            </div>
+          </div>
+        )}
+
+        {alerts === "default" && (
+          <button
+            className="btn btn-outline border-2 border-yellow-500 hover:bg-yellow-50 rounded-xl focus:outline-none focus:ring-2 focus:ring-yellow-400 text-yellow-700 w-full"
+            onClick={enableNotifications}
+          >
+            <Bell className="inline mr-2" size={18} />
+            Enable Notifications
+          </button>
+        )}
+
+        {alerts === "denied" && (
+          <div className="p-3 bg-gray-50 border-2 border-gray-300 rounded-xl text-gray-700 text-sm">
+            Notifications are blocked for this site (re-enable them in your
+            browser’s site settings). {KEEP_SCREEN_ON}
+          </div>
+        )}
+
+        {alerts === "unsupported" && (
+          <div className="p-3 bg-gray-50 border-2 border-gray-300 rounded-xl text-gray-700 text-sm">
+            This browser can’t show notifications. {KEEP_SCREEN_ON}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
