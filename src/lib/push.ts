@@ -139,12 +139,29 @@ async function liveSubscription(): Promise<PushSubscription | null> {
   return registration.pushManager.getSubscription();
 }
 
+// Several places ask for the subscription at once on load (the bootstrap,
+// the timer, Settings). Run one repair at a time and let concurrent callers
+// share its result. Without this, each caller reads the same stale
+// subscription and each replaces it — two drop-and-resubscribe flows
+// racing on a real device. (Forcing a second repair while one is under way
+// is pointless: the one under way is already reading afresh.)
+let inFlight: Promise<PushSubscriptionJSON | null> | null = null;
+
+export function ensurePushSubscription(options: { force?: boolean } = {}): Promise<PushSubscriptionJSON | null> {
+  if (!inFlight) {
+    inFlight = repairSubscription(options).finally(() => {
+      inFlight = null;
+    });
+  }
+  return inFlight;
+}
+
 /**
  * The browser's current push subscription, replaced if it is bound to a
  * key the server no longer uses. Returns null when alerts cannot work on
  * this device right now (permission missing, iOS without install, no key).
  */
-export async function ensurePushSubscription(options: { force?: boolean } = {}): Promise<PushSubscriptionJSON | null> {
+async function repairSubscription(options: { force?: boolean }): Promise<PushSubscriptionJSON | null> {
   if (alertState() !== "ready") return null;
   const publicKey = await vapidPublicKey();
   if (!publicKey) return null;
