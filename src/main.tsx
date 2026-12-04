@@ -1,34 +1,26 @@
-import { StrictMode, useEffect } from "react";
+import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import "./index.css";
 import App from "./App.tsx";
+import { alertState } from "./lib/device";
+import { installAudioUnlock } from "./lib/audio";
 import { ensurePushSubscription } from "./lib/push";
+import { registerServiceWorker } from "./lib/serviceWorker";
 
-function Main() {
-  useEffect(() => {
-    if ('serviceWorker' in navigator) {
-      // Attempt registration immediately in dev; no need to wait for 'load'
-      navigator.serviceWorker
-        .register('/service-worker.js')
-        .then((registration) => {
-          console.log('SW registered:', registration.scope);
-          if (Notification.permission === 'granted') {
-            ensurePushSubscription().catch(() => {});
-          }
-        })
-        .catch((error) => {
-          console.log('SW registration failed:', error);
-        });
-    } else {
-      console.log('Service worker not supported in this browser.');
-    }
-  }, []);
+// Bootstrap, once per page load — no component needed.
+// From here on, every user gesture unlocks audio for later alarms.
+const teardownAudio = installAudioUnlock();
+void import.meta.hot?.dispose(teardownAudio);
 
-  return (
-    <StrictMode>
-      <App />
-    </StrictMode>
-  );
-}
+void registerServiceWorker().then((registration) => {
+  if (!registration || alertState() !== "ready") return;
+  // Permission already granted on this device: make sure the subscription
+  // under it is one the server can still use.
+  void ensurePushSubscription().catch(() => undefined);
+});
 
-createRoot(document.getElementById("root")!).render(<Main />);
+createRoot(document.getElementById("root")!).render(
+  <StrictMode>
+    <App />
+  </StrictMode>,
+);

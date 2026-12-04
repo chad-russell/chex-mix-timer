@@ -1,4 +1,6 @@
 {
+  "id": "/",
+  "scope": "/",
   "name": "Chex Mix Timer",
   "short_name": "Chex Timer",
   "start_url": "/",
@@ -18,4 +20,3 @@
     }
   ]
 }
-
