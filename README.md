@@ -39,7 +39,7 @@ npm run server:dev     # API on :8080 (needs Redis + VAPID keys in the environme
 Full stack in containers (put a VAPID pair in `.env` first):
 
 ```sh
-node scripts/vapid-keys.mjs ./vapid.env     # generates and proves a pair
+node scripts/vapid-keys.mjs .env     # generates and proves a pair
 docker compose up
 # → http://localhost:8732
 ```
