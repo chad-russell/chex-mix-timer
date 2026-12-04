@@ -1,5 +1,14 @@
 version: '3.8'
 
+# Local / standalone stack. Production does not use this file: on bees the
+# three containers are systemd quadlets (crussell.cn,
+# hosts/bees/chex-mix-timer*.container) pulling the images that GitHub
+# Actions publishes to ghcr.io on every merge to main.
+#
+#   VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY  — a P-256 pair; generate with
+#     `node scripts/vapid-keys.mjs ./vapid.env` (it proves the pair before
+#     writing). Put them in a .env file next to this one.
+
 services:
   backend:
     build:
@@ -11,12 +20,14 @@ services:
     environment:
       - PORT=8080
       - NODE_ENV=production
-      - REDIS_URL=${REDIS_URL:-}
-      - VAPID_PUBLIC_KEY=${VAPID_PUBLIC_KEY:-}
-      - VAPID_PRIVATE_KEY=${VAPID_PRIVATE_KEY:-}
-      - SCHEDULE_API_KEY=${SCHEDULE_API_KEY:-}
+      - REDIS_URL=redis://redis:6379
+      - VAPID_PUBLIC_KEY=${VAPID_PUBLIC_KEY:?set in .env (node scripts/vapid-keys.mjs)}
+      - VAPID_PRIVATE_KEY=${VAPID_PRIVATE_KEY:?set in .env (node scripts/vapid-keys.mjs)}
     networks:
       - chex-mix-network
+    depends_on:
+      redis:
+        condition: service_healthy
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:8080/api/vapidPublicKey"]
@@ -38,19 +49,22 @@ services:
       - chex-mix-network
     restart: unless-stopped
 
+  # Holds the delayed push jobs. Not optional: without it the API answers
+  # 503 to every scheduling request and no notification is ever sent.
   redis:
     image: redis:7-alpine
     container_name: chex-mix-redis
-    ports:
-      - "6379:6379"
     networks:
       - chex-mix-network
     restart: unless-stopped
     volumes:
       - redis-data:/data
     command: redis-server --appendonly yes
-    profiles:
-      - with-redis
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
 
 networks:
   chex-mix-network:
@@ -58,4 +72,3 @@ networks:
 
 volumes:
   redis-data:
-

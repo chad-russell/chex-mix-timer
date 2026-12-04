@@ -1,0 +1,17 @@
+# Keep image build contexts small and honest: nothing from a developer's
+# working tree should leak into (or overwrite) what the Containerfiles
+# install. CI checkouts are clean, local ones are not.
+.git
+.github
+.crush
+node_modules
+dist
+server/dist
+*.log
+.env
+.env.*
+mprocs.yaml
+docker-compose.yml
+Containerfile.*
+.dockerignore
+.eslintcache
