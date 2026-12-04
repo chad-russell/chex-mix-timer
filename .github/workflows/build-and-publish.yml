@@ -6,7 +6,29 @@ on:
   pull_request:
     branches: [ main ]
 
+# A newer push to the same branch supersedes the run in progress.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  # Do the images need building at all? Docs-, test- and tooling-only
+  # changes do not: republishing identical images would only make bees
+  # restart the app for nothing. (Fail-open; see the script.)
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      app: ${{ steps.filter.outputs.app }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # the script diffs against the previous head
+
+      - name: Did the image inputs change?
+        id: filter
+        # The script prints its verdict on stdout; diagnostics go to stderr.
+        run: echo "app=$(bash .github/scripts/image-inputs-changed.sh)" >> "$GITHUB_OUTPUT"
+
   # Everything the images must get right, checked before anything is built:
   # lint, the production build, and the push scheduler's integration suite
   # (real Redis, real server process, a local fake push service).
@@ -61,7 +83,11 @@ jobs:
       - run: npm run e2e
 
   build-frontend:
-    needs: [verify, e2e]
+    needs: [verify, e2e, changes]
+    # Build unless the detector said "false" in so many words. An empty or
+    # garbled verdict must not be able to silence publishing: a skipped job
+    # reads as a passed check.
+    if: needs.changes.outputs.app != 'false'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -97,7 +123,11 @@ jobs:
         cache-to: type=gha,mode=max
 
   build-backend:
-    needs: [verify, e2e]
+    needs: [verify, e2e, changes]
+    # Build unless the detector said "false" in so many words. An empty or
+    # garbled verdict must not be able to silence publishing: a skipped job
+    # reads as a passed check.
+    if: needs.changes.outputs.app != 'false'
     runs-on: ubuntu-latest
     permissions:
       contents: read

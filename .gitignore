@@ -15,6 +15,15 @@ dist-ssr
 # VAPID keys for `docker compose up` — never commit a real pair
 .env
 
+# State of AI coding tools: machine-local, binary, conflict-prone — and
+# .crush/ once carried a committed VAPID key into this public repo.
+.crush/
+.codex/
+.cursor/
+.opencode/
+.dsh/
+.claude/settings.local.json
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
