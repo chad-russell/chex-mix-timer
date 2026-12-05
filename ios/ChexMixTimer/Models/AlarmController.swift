@@ -34,7 +34,7 @@ final class AlarmController {
         guard observationTask == nil else { return }
         observationTask = Task { [weak self] in
             for await alarms in AlarmManager.shared.alarmUpdates {
-                await self?.handleAlarmUpdates(alarms)
+                self?.handleAlarmUpdates(alarms)
             }
         }
     }

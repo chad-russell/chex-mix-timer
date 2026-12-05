@@ -48,15 +48,15 @@ struct AlarmView: View {
 
                 // Round summary message
                 VStack(spacing: 4) {
-                    (
-                        Text("Round \(engine.currentRound) of \(engine.totalRounds) ")
-                            .foregroundStyle(SweaterPalette.gold)
-                            .fontWeight(.heavy)
-                        + Text(engine.isFinalRound ? "is done!" : "is done.")
-                            .foregroundStyle(SweaterPalette.creamText)
-                            .fontWeight(.semibold)
-                    )
-                    .font(.system(size: 18, design: .rounded))
+                    let roundPrefix = Text("Round \(engine.currentRound) of \(engine.totalRounds)")
+                        .foregroundStyle(SweaterPalette.gold)
+                        .fontWeight(.heavy)
+                    let roundSuffix = Text(engine.isFinalRound ? " is done!" : " is done.")
+                        .foregroundStyle(SweaterPalette.creamText)
+                        .fontWeight(.semibold)
+
+                    Text("\(roundPrefix)\(roundSuffix)")
+                        .font(.system(size: 18, design: .rounded))
 
                     Text(
                         engine.isFinalRound

@@ -24,18 +24,15 @@ targets:
     deploymentTarget: "26.0"
     sources:
       - path: ChexMixTimer
+        excludes:
+          - Info.plist
       - path: Shared
-    info:
-      path: ChexMixTimer/Info.plist
     settings:
       base:
+        INFOPLIST_FILE: ChexMixTimer/Info.plist
         PRODUCT_BUNDLE_IDENTIFIER: io.crussell.chexmixtimer
         PRODUCT_NAME: ChexMixTimer
         INFOPLIST_KEY_CFBundleDisplayName: "Chex Mix Timer"
-        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
-        INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
-        INFOPLIST_KEY_UILaunchScreen_Generation: YES
-        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     dependencies:
       - target: ChexMixTimerWidget
@@ -47,11 +44,12 @@ targets:
     deploymentTarget: "26.0"
     sources:
       - path: ChexMixTimerWidget
+        excludes:
+          - Info.plist
       - path: Shared
-    info:
-      path: ChexMixTimerWidget/Info.plist
     settings:
       base:
+        INFOPLIST_FILE: ChexMixTimerWidget/Info.plist
         PRODUCT_BUNDLE_IDENTIFIER: io.crussell.chexmixtimer.widget
         PRODUCT_NAME: ChexMixTimerWidget
         INFOPLIST_KEY_CFBundleDisplayName: "Chex Mix Timer"

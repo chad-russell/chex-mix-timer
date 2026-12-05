@@ -60,6 +60,19 @@ jobs:
             -scheme ChexMixTimer \
             -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
             -configuration Debug \
+            -derivedDataPath DerivedData \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             test
+
+      - name: Verify bundle plists and audio resources
+        working-directory: ios
+        run: |
+          APP="DerivedData/Build/Products/Debug-iphonesimulator/ChexMixTimer.app"
+          EXT="$APP/PlugIns/ChexMixTimerWidget.appex"
+          /usr/libexec/PlistBuddy -c "Print :NSAlarmKitUsageDescription" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :NSSupportsLiveActivities" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionPointIdentifier" "$EXT/Info.plist"
+          test -f "$APP/stir-it-up.mp3"
+          test -f "$APP/stir-it-up-clip.mp3"
+          echo "Verified Info.plist keys and root audio files in built bundles."
