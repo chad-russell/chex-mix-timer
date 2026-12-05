@@ -137,6 +137,7 @@ function makeBrowser(fakePort, path) {
 //   /limited  always 429                          → retries, then gives up
 //   /gone     410 (subscription expired)          → dead, no retry
 //   /forbid   403 (e.g. other VAPID key)          → dead, no retry
+//   /badrequest  400 with Apple's {"reason":…}    → see the Apple subtests
 //   /hang     never answers the first attempt     → must not block others
 async function startFakePushService() {
   const deliveries = [];
@@ -169,6 +170,11 @@ async function startFakePushService() {
         if (path === "/limited") return void res.writeHead(429, { "retry-after": "1" }).end();
         if (path === "/gone") return void res.writeHead(410).end();
         if (path === "/forbid") return void res.writeHead(403).end();
+        if (path === "/badrequest") {
+          return void res
+            .writeHead(400, { "content-type": "application/json" })
+            .end('{"reason":"BadWebPushTopic"}');
+        }
         res.writeHead(201).end();
       });
     },
@@ -270,13 +276,19 @@ test("push scheduler", { timeout: 180_000 }, async (t) => {
   await redis.flushall();
 
   const fake = await startFakePushService();
+  // A second push service standing in for Apple's. It behaves the same; the
+  // server is told (APPLE_PUSH_ORIGIN) that this origin needs the treatment
+  // Apple's service gets.
+  const apple = await startFakePushService();
   const vapid = generateVapid();
-  let server = startServer({ vapid, port: await freePort() });
+  const env = { APPLE_PUSH_ORIGIN: `https://127.0.0.1:${apple.port}` };
+  let server = startServer({ vapid, port: await freePort(), env });
   const ok = makeBrowser(fake.port, "/ok");
 
   t.after(async () => {
     await server.stop();
     await fake.close();
+    await apple.close();
     await redis.flushall();
     redis.disconnect();
   });
@@ -413,6 +425,68 @@ test("push scheduler", { timeout: 180_000 }, async (t) => {
     assert.equal(status.body.resubscribe, true);
   });
 
+  await check("sends Apple's push service no Topic header", async () => {
+    // On 2026-12-04 Apple's service refused the round-end push with 400 on
+    // every real round, while test alerts went through: `alarm`, the Topic
+    // sent for a round, was the one header that differed from `test`.
+    // Apple documents 400 BadWebPushTopic for a Topic it cannot accept. The
+    // header is optional there, and the service worker already collapses
+    // duplicate notifications under one tag, so Apple is sent none.
+    const iphone = makeBrowser(apple.port, "/ok");
+    const scheduled = await post(server, "/api/scheduleNext", alarmFor(iphone, at(300)));
+    assert.equal(scheduled.status, 200);
+    const alarm = await waitFor(() => apple.to("/ok")[0], { label: "delivery to Apple's service" });
+    assert.equal(alarm.headers.topic, undefined);
+    assert.deepEqual(decode(alarm, iphone), { title: "Time to mix!", body: "Round 1 finished" });
+    // The rest of the contract with the push service is unchanged.
+    assert.equal(alarm.headers["content-encoding"], "aes128gcm");
+    assert.equal(alarm.headers.ttl, "3600");
+    assert.equal(alarm.headers.urgency, "high");
+    assert.ok(vapidSignatureVerifies(alarm.headers), "VAPID signature verifies");
+    assert.equal(
+      decodeJwt(alarm.headers.authorization.slice("vapid ".length).split(",")[0].slice(2)).aud,
+      `https://127.0.0.1:${apple.port}`,
+      "the token names the service the request went to",
+    );
+
+    await post(server, "/api/test", { subscription: iphone.subscription });
+    const test = await waitFor(() => apple.to("/ok")[1], { label: "test alert to Apple's service" });
+    assert.equal(test.headers.topic, undefined);
+    assert.equal(decode(test, iphone).kind, "test");
+  });
+
+  await check("an Apple 400 is a bad request, not a dead subscription", async () => {
+    // Apple answers a malformed request with 400 and a `reason`. Read as
+    // "subscription gone" (as every other 400 is), that told each iPhone to
+    // resubscribe after every round, and hid the real fault for an evening.
+    const iphone = makeBrowser(apple.port, "/badrequest");
+    const from = server.logs.length;
+    const scheduled = await post(server, "/api/scheduleNext", alarmFor(iphone, at(300)));
+    assert.equal(scheduled.status, 200);
+    await waitFor(() => server.logs.slice(from).join("").includes("BadWebPushTopic"), {
+      label: "the push service's reason in the server log",
+    });
+    await sleep(1_500);
+    assert.equal(apple.attempts("/badrequest"), 1, "a request that is wrong is not retried");
+    const status = await post(server, "/api/subscribe", { subscription: iphone.subscription });
+    assert.equal(status.body.resubscribe, false, "the subscription was not blamed");
+    const again = await post(server, "/api/scheduleNext", alarmFor(iphone, at(300)));
+    assert.equal(again.status, 200, "and it can still schedule");
+  });
+
+  await check("a 400 from any other push service is still the subscription's fault", async () => {
+    // The rule that predates the Apple case, unchanged.
+    const revoked = makeBrowser(fake.port, "/badrequest");
+    await post(server, "/api/scheduleNext", alarmFor(revoked, at(300)));
+    await waitFor(
+      async () => (await post(server, "/api/subscribe", { subscription: revoked.subscription })).body.resubscribe === true,
+      { label: "marked as gone" },
+    );
+    await waitFor(() => fake.attempts("/badrequest") === 1, { label: "one attempt" });
+    await sleep(1_500);
+    assert.equal(fake.attempts("/badrequest"), 1, "not retried");
+  });
+
   await check("a transient failure is retried until delivered", async () => {
     const flaky = makeBrowser(fake.port, "/flaky");
     await post(server, "/api/scheduleNext", alarmFor(flaky, at(200)));
@@ -472,7 +546,7 @@ test("push scheduler", { timeout: 180_000 }, async (t) => {
     // A signal-killed child reports signalCode; exitCode stays null.
     assert.equal(server.child.signalCode, "SIGKILL");
 
-    const revived = startServer({ vapid, port: server.port });
+    const revived = startServer({ vapid, port: server.port, env });
     t.after(() => revived.stop());
     await waitFor(async () => (await fetch(revived.url("/api/health"))).status === 200, {
       label: "revived server",

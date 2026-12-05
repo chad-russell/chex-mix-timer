@@ -28,6 +28,10 @@
 //  4. Nothing fails silently toward the client: scheduling answers 503 when
 //     the queue is unavailable and 409 when a resubscribe is needed, and
 //     the client surfaces both.
+//  5. Apple's push service is stricter than Google's, and says so with a
+//     `reason` that belongs in the log. It gets no Topic header (it refused
+//     the one a round was sent with), and its 400s are read as the bad
+//     requests they are, not as dead subscriptions.
 //
 // Old clients keep working: /api/scheduleNext and /api/cancel keep their
 // request and response shapes (new fields are additive).
@@ -78,6 +82,20 @@ const WORKER_CONCURRENCY = intFromEnv("WORKER_CONCURRENCY", 20);
 const JOBS_PER_MINUTE = intFromEnv("JOBS_PER_MINUTE", 120);
 const DEAD_ENDPOINT_TTL_SECONDS = 30 * 24 * 3600;
 const DRAIN_TIMEOUT_MS = intFromEnv("DRAIN_TIMEOUT_MS", 5_000);
+
+// Apple's web push service. Endpoints on this origin get two
+// accommodations in sendPush, each learned from a real failure on
+// 2026-12-04. APPLE_PUSH_ORIGIN lets the test suite stand a fake in for it.
+const APPLE_PUSH_ORIGIN = (
+  process.env.APPLE_PUSH_ORIGIN ?? "https://web.push.apple.com"
+).toLowerCase();
+const isApplePush = (endpoint: string): boolean => {
+  try {
+    return new URL(endpoint).origin.toLowerCase() === APPLE_PUSH_ORIGIN;
+  } catch {
+    return false;
+  }
+};
 
 const QUEUE_NAME = "chexmix-push";
 
@@ -202,6 +220,18 @@ const queueEvents = hasRedis
 class TransientPushError extends Error {}
 class PermanentPushError extends Error {}
 
+/** Why the push service refused, when it said so (Apple: `{"reason":"…"}`). */
+function pushReason(err: unknown): string {
+  const body = (err as { body?: unknown }).body;
+  if (typeof body !== "string") return "";
+  try {
+    const reason = (JSON.parse(body) as { reason?: unknown }).reason;
+    return typeof reason === "string" ? reason : "";
+  } catch {
+    return ""; // plain text or HTML: nothing named to quote
+  }
+}
+
 function withTimeout<T>(ms: number, run: () => Promise<T>): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(
@@ -225,15 +255,25 @@ function withTimeout<T>(ms: number, run: () => Promise<T>): Promise<T> {
  * One signed push. Throws TransientPushError when a retry could help,
  * PermanentPushError when it cannot.
  */
-async function sendPush(job: PushJob, log: (message: string) => void): Promise<void> {
+async function sendPush(
+  job: PushJob,
+  log: (message: string) => void,
+  fail: (message: string) => void,
+): Promise<void> {
+  const apple = isApplePush(job.subscription.endpoint);
   const options: RequestOptions = {
     TTL: PUSH_TTL_SECONDS,
     timeout: SEND_SOCKET_TIMEOUT_MS,
     // Timely delivery on dozing phones (FCM/APNs high priority).
     urgency: "high",
     // Same-topic messages replace each other at the push service, so a
-    // retry never stacks duplicate notifications.
-    topic: job.kind === "alarm" ? "alarm" : "test",
+    // retry never stacks duplicate notifications. Not to Apple: its service
+    // refused `alarm`, the Topic a round is sent with, on every real round
+    // of 2026-12-04 while `test` (a test alert's) passed, so no iPhone was
+    // woken at the end of a round. The header is optional there, and the
+    // service worker already collapses duplicate notifications under one
+    // tag, so Apple is sent none.
+    ...(apple ? {} : { topic: job.kind === "alarm" ? "alarm" : "test" }),
   };
 
   try {
@@ -246,12 +286,19 @@ async function sendPush(job: PushJob, log: (message: string) => void): Promise<v
     );
   } catch (err) {
     const status = (err as { statusCode?: number }).statusCode;
-    const detail = String(status ?? (err as Error).message ?? err);
+    const reason = pushReason(err);
+    const detail = `${String(status ?? (err as Error).message ?? err)}${reason ? ` ${reason}` : ""}`;
 
-    if (status === 400 || status === 403 || status === 404 || status === 410) {
-      // The push service no longer accepts this subscription: expired,
-      // revoked, or issued under a different VAPID key. Remember it so the
-      // client's next request is told to resubscribe.
+    // Elsewhere a 400 means the subscription is no longer honoured. From
+    // Apple it is a malformed request (BadTtl, BadWebPushTopic, …) and says
+    // nothing about the subscription: reading it as "gone" there told every
+    // iPhone to resubscribe after each round and hid the real fault for an
+    // evening. Expired and revoked are 404 and 410 everywhere; 403 is what
+    // a subscription made under another VAPID key gets.
+    const gone =
+      status === 403 || status === 404 || status === 410 || (status === 400 && !apple);
+    if (gone) {
+      // Remember it so the client's next request is told to resubscribe.
       await state
         ?.set(deadKey(job.endpointKey), String(status), "EX", DEAD_ENDPOINT_TTL_SECONDS)
         .catch(() => undefined);
@@ -265,7 +312,10 @@ async function sendPush(job: PushJob, log: (message: string) => void): Promise<v
       throw new TransientPushError(detail);
     }
     if (status !== undefined && status >= 400 && status < 500) {
-      log(`push rejected (${detail})`);
+      // Ours to fix, and the one outcome the person waiting on an alarm
+      // never hears about, so it is said loudly and with the service's
+      // own reason.
+      fail(`push rejected for good (${detail}). The request is wrong, not the subscription.`);
       throw new PermanentPushError(detail);
     }
     log(`push failed, will retry (${detail})`);
@@ -279,10 +329,10 @@ const worker = hasRedis
       async (job: Job<PushJob>) => {
         const data = job.data;
         if (!state) return;
-        const log = (message: string) =>
-          console.log(
-            `[chexmix] job ${job.id} (attempt ${job.attemptsMade + 1}): ${message}`,
-          );
+        const prefix = `[chexmix] job ${job.id} (attempt ${job.attemptsMade + 1}): `;
+        const log = (message: string) => console.log(prefix + message);
+        // For outcomes the person waiting on the alarm never hears about.
+        const fail = (message: string) => console.error(prefix + message);
 
         if (data.kind === "alarm") {
           // Superseded or cancelled while we waited our turn? Then this
@@ -299,7 +349,7 @@ const worker = hasRedis
         }
 
         try {
-          await sendPush(data, log);
+          await sendPush(data, log, fail);
           log("delivered");
         } catch (err) {
           if (err instanceof TransientPushError) throw err; // BullMQ retries
