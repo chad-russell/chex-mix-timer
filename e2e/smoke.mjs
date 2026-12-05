@@ -337,6 +337,35 @@ try {
     await context.close();
   }
 
+  // ── 3b. The round ends while another screen is showing ────────────
+  {
+    const { context, page, errors } = await newPage({
+      init: stubPush,
+      storage: timerState({ cfg_testMode: true, state_currentRound: 1 }),
+    });
+    await page.goto(BASE, { waitUntil: "load" });
+    await check("a round that ends on another screen still rings, and takes the screen back", async () => {
+      // The timer used to live only on its own screen. Reading the recipe
+      // while a round ran meant no alarm at all until the Timer screen came
+      // back. The push that did arrive was shown silently, because a page
+      // was visible: the service worker assumes a visible page is ringing.
+      await page.getByRole("button", { name: "Start", exact: true }).click();
+      await page.getByRole("button", { name: "Recipe", exact: true }).click();
+      await page.getByRole("heading", { name: "Traditional Chex Party Mix" }).waitFor();
+      await page.getByRole("heading", { name: "Round 1 Over!" }).waitFor({ timeout: 20000 });
+      await page.getByRole("button", { name: "Stop Playing" }).waitFor({ timeout: 8000 });
+      assert.equal(
+        await page.getByRole("heading", { name: "Traditional Chex Party Mix" }).count(),
+        0,
+        "the alarm replaced the recipe",
+      );
+    });
+    await check("no errors when the round ends on another screen", async () => {
+      assert.deepEqual(errors, []);
+    });
+    await context.close();
+  }
+
   // ── 4. Opened from a notification: no gesture yet ─────────────────
   {
     const { context, page, errors } = await newPage({

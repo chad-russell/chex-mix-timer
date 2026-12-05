@@ -77,7 +77,8 @@ function formatTime(ms: number) {
   return `${m}:${s}`;
 }
 
-export default function Timer() {
+/** `onRing` is called the moment a round ends, so the app can show this screen. */
+export default function Timer({ onRing }: { onRing?: () => void }) {
   const [alerts, setAlerts] = useState<AlertState>(() => alertState());
   const [alertNote, setAlertNote] = useState<AlertNote | null>(null);
   // What the last attempt to ring achieved: the song, the fallback beep,
@@ -207,8 +208,10 @@ export default function Timer() {
       setTimerEnded(true);
       setAlarmSilenced(false);
       void releaseWakeLock();
+      // This screen may be hidden behind the recipe or Settings right now.
+      onRing?.();
     }
-  }, [running, endTime, remaining, soundEnabled, setRunning, setTimerEnded, setAlarmSilenced, releaseWakeLock]);
+  }, [running, endTime, remaining, soundEnabled, setRunning, setTimerEnded, setAlarmSilenced, releaseWakeLock, onRing]);
 
   // If the page is merely hidden — not frozen — its JavaScript is still
   // running and will play the song from the background. Say why on screen

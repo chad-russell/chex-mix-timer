@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Timer as TimerIcon, BookOpenText } from "lucide-react";
 import Timer from "./components/Timer";
@@ -11,6 +11,8 @@ type Tab = "timer" | "recipe" | "settings";
 export default function App() {
   const [tab, setTab] = useLocalStorage<Tab>("ui_tab", "timer");
   const [mounted, setMounted] = useState(false);
+  // Stable, so the timer's deadline effect does not re-run every render.
+  const showTimer = useCallback(() => setTab("timer"), [setTab]);
 
   useEffect(() => {
     document.body.setAttribute("data-theme", "christmas");
@@ -90,8 +92,18 @@ export default function App() {
       </header>
 
       <main className="container mx-auto px-4 py-6 md:py-10 flex-1 w-full flex justify-center items-center">
+        {/* The timer is mounted on every screen, only hidden: its clock,
+            alarm and song have to keep running while someone reads the
+            recipe. It used to live on its own screen alone, so a round that
+            ended there rang nothing until the Timer screen came back. When a
+            round ends it takes the screen back. */}
+        {mounted && (
+          <div hidden={tab !== "timer"}>
+            <Timer onRing={showTimer} />
+          </div>
+        )}
         <AnimatePresence mode="wait">
-          {mounted && (
+          {mounted && tab !== "timer" && (
             <motion.div
               key={tab}
               initial={{ opacity: 0, y: 8 }}
@@ -99,10 +111,8 @@ export default function App() {
               exit={{ opacity: 0, y: -8 }}
               transition={{ duration: 0.25 }}
             >
-{tab === "timer" && <Timer />}
-  {tab === "recipe" && <Recipe />}
-  {tab === "settings" && <Settings />}
-
+              {tab === "recipe" && <Recipe />}
+              {tab === "settings" && <Settings />}
             </motion.div>
           )}
         </AnimatePresence>
