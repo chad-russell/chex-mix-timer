@@ -26,6 +26,22 @@ import assert from "node:assert/strict";
 const BASE = process.env.BASE_URL ?? "http://localhost:8732";
 
 const results = [];
+
+// Poll `read` until it returns something, and return that. A notification and
+// what it carries are read in ONE evaluate: seeing the list in one step and
+// reading it in another lost a race on a slow runner, and a `waitForFunction`
+// whose async predicate returns an object hands back a handle that reads as
+// undefined (Playwright 1.59). Both failed releases on 2026-12-05.
+async function readUntil(read, { timeout = 8000, label = "value" } = {}) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    const value = await read();
+    if (value) return value;
+    await new Promise((resolve) => setTimeout(resolve, 60));
+  }
+  throw new Error(`timed out waiting for ${label}`);
+}
+
 async function check(name, fn) {
   try {
     await fn();
@@ -242,17 +258,27 @@ try {
       const [worker] = context.serviceWorkers();
       assert.ok(worker, "service worker present");
       await worker.evaluate(() => { self.dispatchEvent(new PushEvent("push")); });
-      // Read the notification in the same poll that finds it. Reading the
-      // list in a second step lost a race on a slow CI runner (2026-12-05):
-      // one notification one moment, none the next, and a failure that
-      // blocked a release.
-      const notification = await page
-        .waitForFunction(async () => {
-          const [shown] = await (await navigator.serviceWorker.ready).getNotifications();
-          return shown && { tag: shown.tag, title: shown.title, body: shown.body };
-        })
-        .then((handle) => handle.jsonValue());
+      const notification = await readUntil(() => page.evaluate(async () => {
+        const [shown] = await (await navigator.serviceWorker.ready).getNotifications();
+        return shown && { tag: shown.tag, title: shown.title, body: shown.body };
+      }), { label: "the pushed notification" });
       assert.deepEqual(notification, { tag: "chex-alarm", title: "Chex Mix Timer", body: "Time to mix!" });
+    });
+
+    await check("a notification raised while the page is on screen is silent, and keeps what a tap needs", async () => {
+      // The page is on screen here, so the service worker asks for silence:
+      // it is the page that plays the song. Chromium refuses a silent
+      // notification that also carries a vibration pattern, and that refusal
+      // used to send this one through the bare fallback: not silent, so it
+      // sounded over the song, and without the data a tap is handled by.
+      const notification = await readUntil(() => page.evaluate(async () => {
+        const [shown] = await (await navigator.serviceWorker.ready).getNotifications();
+        return shown && { tag: shown.tag, silent: shown.silent, requireInteraction: shown.requireInteraction, data: shown.data };
+      }), { label: "the notification" });
+      assert.equal(notification.tag, "chex-alarm");
+      assert.equal(notification.silent, true, "silent while the page is on screen");
+      assert.equal(notification.requireInteraction, true, "stays until it is dismissed");
+      assert.deepEqual(notification.data, { kind: "alarm", url: "/?alarm=1" });
     });
 
     await check("a second alert replaces the first instead of stacking", async () => {
@@ -297,6 +323,22 @@ try {
       } finally {
         await context.setOffline(false);
       }
+    });
+
+    await check("a notification raised with no page on screen sounds and vibrates", async () => {
+      // The sleeping-phone case: nothing is on screen, so the notification is
+      // the only thing that can get anyone's attention.
+      await page.close();
+      await context.serviceWorkers()[0].evaluate(() => { self.dispatchEvent(new PushEvent("push")); });
+      const late = await context.newPage();
+      await late.goto(BASE, { waitUntil: "load" });
+      const notification = await readUntil(() => late.evaluate(async () => {
+        const [shown] = await (await navigator.serviceWorker.ready).getNotifications();
+        return shown && { tag: shown.tag, silent: shown.silent, vibrate: shown.vibrate, requireInteraction: shown.requireInteraction };
+      }), { label: "the notification" });
+      assert.equal(notification.silent, false, "not silent: nothing else will be heard");
+      assert.deepEqual(notification.vibrate, [300, 100, 300, 100, 600]);
+      assert.equal(notification.requireInteraction, true, "stays until it is dismissed");
     });
 
     await check("no errors from the service worker flows", async () => {
@@ -358,11 +400,11 @@ try {
       await page.getByRole("heading", { name: "Traditional Chex Party Mix" }).waitFor();
       await page.getByRole("heading", { name: "Round 1 Over!" }).waitFor({ timeout: 20000 });
       await page.getByRole("button", { name: "Stop Playing" }).waitFor({ timeout: 8000 });
-      assert.equal(
-        await page.getByRole("heading", { name: "Traditional Chex Party Mix" }).count(),
-        0,
-        "the alarm replaced the recipe",
-      );
+      // The recipe is still in the document for a moment while it fades out,
+      // so wait for it to leave instead of counting it.
+      await page
+        .getByRole("heading", { name: "Traditional Chex Party Mix" })
+        .waitFor({ state: "detached", timeout: 5000 });
     });
     await check("no errors when the round ends on another screen", async () => {
       assert.deepEqual(errors, []);
