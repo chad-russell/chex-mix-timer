@@ -217,7 +217,8 @@ Rules that exist because each one was a real failure:
 ## Testing Guidelines
 
 - Server: extend `server/test/integration.test.mjs`. It runs the real server process against Redis and a local fake push service and decodes each recorded push the way a browser would. Prefer a new `check(...)` subtest over a new file. A second fake stands in for Apple's push service: the server is started with `APPLE_PUSH_ORIGIN` pointing at it, which is what makes the server treat those endpoints as Apple's.
-- Client: no component test framework yet. For behaviour, add a `check(...)` to `e2e/smoke.mjs`. Headless Chromium cannot talk to a real push service, so the suite stubs `PushManager` and models the autoplay rule (no media until a user gesture) explicitly.
+- Client: no component test framework yet. For behaviour, add a `check(...)` to `e2e/smoke.mjs`.
+- In the browser suite, read a notification and what it carries in ONE `evaluate` (the `readUntil` helper). Seeing the list in one step and reading it in another lost a race on a slow runner, and a `waitForFunction` whose async predicate returns an object hands back a handle that reads as `undefined` on Playwright 1.59. Both blocked releases on 2026-12-05. To wait for an element to leave the screen, wait for it to be `detached`; counting it catches it mid fade-out. Headless Chromium cannot talk to a real push service, so the suite stubs `PushManager` and models the autoplay rule (no media until a user gesture) explicitly.
 - The browser suite is the only thing that exercises the real client bundle against the real server; it is what caught the client posting to `/api/api/…`. Do not skip it for a change anywhere under `src/`.
 - `npm run lint`, `npm run build`, `npm run server:test` and `npm run e2e` all run in CI on every PR.
 
