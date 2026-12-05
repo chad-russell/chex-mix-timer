@@ -242,13 +242,17 @@ try {
       const [worker] = context.serviceWorkers();
       assert.ok(worker, "service worker present");
       await worker.evaluate(() => { self.dispatchEvent(new PushEvent("push")); });
-      await page.waitForFunction(async () => (await (await navigator.serviceWorker.ready).getNotifications()).length === 1);
-      const [notification] = await page.evaluate(async () => {
-        const registration = await navigator.serviceWorker.ready;
-        return (await registration.getNotifications()).map((n) => ({ tag: n.tag, title: n.title, body: n.body }));
-      });
-      assert.equal(notification.tag, "chex-alarm");
-      assert.equal(notification.title, "Chex Mix Timer");
+      // Read the notification in the same poll that finds it. Reading the
+      // list in a second step lost a race on a slow CI runner (2026-12-05):
+      // one notification one moment, none the next, and a failure that
+      // blocked a release.
+      const notification = await page
+        .waitForFunction(async () => {
+          const [shown] = await (await navigator.serviceWorker.ready).getNotifications();
+          return shown && { tag: shown.tag, title: shown.title, body: shown.body };
+        })
+        .then((handle) => handle.jsonValue());
+      assert.deepEqual(notification, { tag: "chex-alarm", title: "Chex Mix Timer", body: "Time to mix!" });
     });
 
     await check("a second alert replaces the first instead of stacking", async () => {
@@ -332,6 +336,35 @@ try {
       await page.getByRole("button", { name: "Start Round 2" }).waitFor();
     });
     await check("no errors during the alarm", async () => {
+      assert.deepEqual(errors, []);
+    });
+    await context.close();
+  }
+
+  // ── 3b. The round ends while another screen is showing ────────────
+  {
+    const { context, page, errors } = await newPage({
+      init: stubPush,
+      storage: timerState({ cfg_testMode: true, state_currentRound: 1 }),
+    });
+    await page.goto(BASE, { waitUntil: "load" });
+    await check("a round that ends on another screen still rings, and takes the screen back", async () => {
+      // The timer used to live only on its own screen. Reading the recipe
+      // while a round ran meant no alarm at all until the Timer screen came
+      // back. The push that did arrive was shown silently, because a page
+      // was visible: the service worker assumes a visible page is ringing.
+      await page.getByRole("button", { name: "Start", exact: true }).click();
+      await page.getByRole("button", { name: "Recipe", exact: true }).click();
+      await page.getByRole("heading", { name: "Traditional Chex Party Mix" }).waitFor();
+      await page.getByRole("heading", { name: "Round 1 Over!" }).waitFor({ timeout: 20000 });
+      await page.getByRole("button", { name: "Stop Playing" }).waitFor({ timeout: 8000 });
+      assert.equal(
+        await page.getByRole("heading", { name: "Traditional Chex Party Mix" }).count(),
+        0,
+        "the alarm replaced the recipe",
+      );
+    });
+    await check("no errors when the round ends on another screen", async () => {
       assert.deepEqual(errors, []);
     });
     await context.close();
