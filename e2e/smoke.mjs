@@ -242,13 +242,17 @@ try {
       const [worker] = context.serviceWorkers();
       assert.ok(worker, "service worker present");
       await worker.evaluate(() => { self.dispatchEvent(new PushEvent("push")); });
-      await page.waitForFunction(async () => (await (await navigator.serviceWorker.ready).getNotifications()).length === 1);
-      const [notification] = await page.evaluate(async () => {
-        const registration = await navigator.serviceWorker.ready;
-        return (await registration.getNotifications()).map((n) => ({ tag: n.tag, title: n.title, body: n.body }));
-      });
-      assert.equal(notification.tag, "chex-alarm");
-      assert.equal(notification.title, "Chex Mix Timer");
+      // Read the notification in the same poll that finds it. Reading the
+      // list in a second step lost a race on a slow CI runner (2026-12-05):
+      // one notification one moment, none the next, and a failure that
+      // blocked a release.
+      const notification = await page
+        .waitForFunction(async () => {
+          const [shown] = await (await navigator.serviceWorker.ready).getNotifications();
+          return shown && { tag: shown.tag, title: shown.title, body: shown.body };
+        })
+        .then((handle) => handle.jsonValue());
+      assert.deepEqual(notification, { tag: "chex-alarm", title: "Chex Mix Timer", body: "Time to mix!" });
     });
 
     await check("a second alert replaces the first instead of stacking", async () => {
