@@ -34,3 +34,10 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Generated Xcode project & build artifacts (regenerate with `cd ios && xcodegen generate`)
+ios/*.xcodeproj/
+ios/DerivedData/
+ios/build/
+*.xcuserstate
+

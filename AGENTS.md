@@ -131,7 +131,8 @@ refused, because the two differed by one header (see "How alerts work").
 - `server/test/integration.test.mjs`: end-to-end suite for the scheduler.
 - `e2e/smoke.mjs`: browser suite against the built images.
 - `scripts/vapid-keys.mjs`: generate / prove VAPID key pairs.
-- `.github/scripts/image-inputs-changed.sh`: decides whether a change requires publishing images.
+- `.github/scripts/image-inputs-changed.sh`: decides whether a change requires publishing images (`ios/` is excluded).
+- `ios/`: native SwiftUI + AlarmKit (iOS 26+) iPhone app (`project.yml` for XcodeGen, `ChexMixTimer`, `ChexMixTimerWidget` Live Activity, `ChexMixTimerTests`). Built and tested on `macos-26` via `.github/workflows/ios-build.yml`. See `ios/README.md`.
 - `docker/nginx.conf`: static frontend + `/api/` proxy to the `backend` container.
 - `Containerfile.backend`, `Containerfile.frontend`: the two published images.
 - Config: `vite.config.ts`, `tailwind.config.js`, `eslint.config.js`, `tsconfig*.json`.
