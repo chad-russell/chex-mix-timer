@@ -1,0 +1,82 @@
+name: ChexMixTimer
+options:
+  bundleIdPrefix: io.crussell
+  deploymentTarget:
+    iOS: "26.0"
+  xcodeVersion: "26.0"
+  createIntermediateGroups: true
+  defaultConfig: Debug
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "1"
+    SUPPORTS_MACCATALYST: NO
+    ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+    CODE_SIGN_STYLE: Automatic
+
+targets:
+  ChexMixTimer:
+    type: application
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: ChexMixTimer
+      - path: Shared
+    info:
+      path: ChexMixTimer/Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.crussell.chexmixtimer
+        PRODUCT_NAME: ChexMixTimer
+        INFOPLIST_KEY_CFBundleDisplayName: "Chex Mix Timer"
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    dependencies:
+      - target: ChexMixTimerWidget
+        embed: true
+
+  ChexMixTimerWidget:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: ChexMixTimerWidget
+      - path: Shared
+    info:
+      path: ChexMixTimerWidget/Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.crussell.chexmixtimer.widget
+        PRODUCT_NAME: ChexMixTimerWidget
+        INFOPLIST_KEY_CFBundleDisplayName: "Chex Mix Timer"
+        SKIP_INSTALL: YES
+
+  ChexMixTimerTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: ChexMixTimerTests
+    dependencies:
+      - target: ChexMixTimer
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.crussell.chexmixtimer.tests
+        GENERATE_INFOPLIST_FILE: YES
+
+schemes:
+  ChexMixTimer:
+    build:
+      targets:
+        ChexMixTimer: all
+        ChexMixTimerWidget: all
+        ChexMixTimerTests: [test]
+    test:
+      targets:
+        - ChexMixTimerTests
