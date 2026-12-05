@@ -40,6 +40,7 @@ async function visiblePage() {
  */
 async function notify({ title, body, kind }) {
   const alarm = kind !== "test";
+  const silent = alarm && Boolean(await visiblePage());
   const options = {
     body,
     icon: "/icon-192.png",
@@ -47,8 +48,14 @@ async function notify({ title, body, kind }) {
     tag: alarm ? "chex-alarm" : "chex-test",
     renotify: alarm,
     requireInteraction: alarm,
-    silent: alarm && Boolean(await visiblePage()),
-    vibrate: [300, 100, 300, 100, 600],
+    silent,
+    // A silent notification must not carry a vibration pattern. Chromium
+    // refuses the whole call ("Silent notifications must not specify
+    // vibration patterns"), and until 2026-12-05 that refusal sent every
+    // notification raised while the page was on screen through the bare
+    // fallback below: not silent, so it sounded over the song, and without
+    // the data a tap is handled by.
+    ...(silent ? {} : { vibrate: [300, 100, 300, 100, 600] }),
     timestamp: Date.now(),
     data: { kind, url: alarm ? "/?alarm=1" : "/" },
   };
