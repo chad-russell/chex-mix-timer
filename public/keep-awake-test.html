@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#16a34a">
+  <!-- Its own icon on the Home Screen, so it runs the way the Chex app does. -->
+  <link rel="manifest" href="/keep-awake-test.json">
+  <link rel="apple-touch-icon" href="/icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Keep-awake">
+  <title>Keep-awake test</title>
+  <style>
+    body{margin:0;padding:24px 20px calc(24px + env(safe-area-inset-bottom));font:18px/1.5 -apple-system,system-ui,sans-serif;background:#fff;color:#111}
+    h1{font-size:26px;margin:0 0 12px}
+    ol{padding-left:22px;margin:0 0 20px}
+    button{font:inherit;font-size:22px;font-weight:700;padding:18px 22px;border:0;border-radius:16px;width:100%;background:#16a34a;color:#fff}
+    button:active{transform:translateY(2px)}
+    #stop{background:#b91c1c;margin-top:12px}
+    pre{white-space:pre-wrap;font:15px/1.45 ui-monospace,Menlo,monospace;background:#f3f4f6;padding:14px;border-radius:12px;margin-top:18px}
+    [hidden]{display:none!important}
+  </style>
+</head>
+<body>
+  <h1>Keep-awake test</h1>
+  <p>Is the app still running one minute after the phone is locked?</p>
+  <ol>
+    <li>Tap <b>Start</b>.</li>
+    <li>Lock the phone right away.</li>
+    <li>Wait a minute. <b>Does the song play?</b></li>
+    <li>Unlock and read the results below.</li>
+  </ol>
+  <button id="start">Start the one-minute test</button>
+  <button id="stop" hidden>Stop</button>
+  <pre id="out">No run yet.</pre>
+<script>
+  // An experiment, not part of the app. It answers one question: does an
+  // iPhone keep a Home Screen web app running, with the screen off, while an
+  // inaudible audio track is playing? If it does, the app can play the real
+  // song at the end of a round itself, instead of relying on a notification.
+  //
+  // What is known about how iOS treats this (from other developers' notes,
+  // not from Apple, so it may change):
+  //   - An audio element that reaches its natural end closes the app's audio
+  //     session, and a backgrounded app cannot reopen it. So the track loops
+  //     and never ends, and it is swapped, not restarted.
+  //   - Pausing does not close the session, so: pause, change the source,
+  //     play, all in one turn of the event loop.
+  //   - Timers in the background run late, so a worker keeps a second clock.
+  (() => {
+    const SONG = "/audio/stir-it-up.mp3";
+    const RUN_MS = 60 * 1000;
+    const out = document.getElementById("out");
+    const start = document.getElementById("start");
+    const stop = document.getElementById("stop");
+
+    const log = [];
+    const note = (what, extra = {}) => log.push({ at: Date.now(), what, ...extra });
+
+    // Five seconds of digital silence as a WAV: long enough that looping it
+    // is not a load of work for the page, and nothing to download.
+    function silence() {
+      const rate = 8000;
+      const samples = rate * 5;
+      const buffer = new ArrayBuffer(44 + samples);
+      const view = new DataView(buffer);
+      const text = (offset, value) => {
+        for (let i = 0; i < value.length; i += 1) view.setUint8(offset + i, value.charCodeAt(i));
+      };
+      text(0, "RIFF");
+      view.setUint32(4, 36 + samples, true);
+      text(8, "WAVE");
+      text(12, "fmt ");
+      view.setUint32(16, 16, true);
+      view.setUint16(20, 1, true); // PCM
+      view.setUint16(22, 1, true); // mono
+      view.setUint32(24, rate, true);
+      view.setUint32(28, rate, true);
+      view.setUint16(32, 1, true);
+      view.setUint16(34, 8, true); // 8-bit
+      text(36, "data");
+      view.setUint32(40, samples, true);
+      new Uint8Array(buffer, 44).fill(128); // 8-bit silence is the midpoint
+      let binary = "";
+      for (const byte of new Uint8Array(buffer)) binary += String.fromCharCode(byte);
+      return `data:audio/wav;base64,${btoa(binary)}`;
+    }
+
+    const audio = new Audio();
+    audio.loop = true;
+    audio.preload = "auto";
+
+    let deadline = 0;
+    let songUrl = null;
+    let rang = false;
+    let timer = null;
+    let worker = null;
+    let lastTick = 0;
+    const gaps = [];
+
+    function media(title, artist) {
+      if (!("mediaSession" in navigator)) return;
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title,
+        artist,
+        album: "Chex Mix keep-awake test",
+        artwork: [
+          { src: "/icon-192.png", sizes: "192x192", type: "image/png" },
+          { src: "/icon-512.png", sizes: "512x512", type: "image/png" },
+        ],
+      });
+      navigator.mediaSession.playbackState = "playing";
+    }
+
+    function show() {
+      const ticks = log.filter((entry) => entry.what === "tick");
+      const ring = log.find((entry) => entry.what === "ring");
+      const play = log.find((entry) => entry.what.startsWith("play "));
+      const lines = [
+        `Clock ticks in the minute: ${ticks.length} (about 60 means the page kept running)`,
+        `Longest gap between ticks: ${(Math.max(0, ...gaps) / 1000).toFixed(1)} s`,
+        ring ? `The alarm fired ${(ring.delay / 1000).toFixed(1)} s late, with the page "${ring.visibility}"` : "The alarm has not fired",
+      ];
+      if (play) lines.push(`play() for the song: ${play.what.slice(5)}${play.error ? ` (${play.error})` : ""}`);
+      lines.push("", "Did you hear the song while the phone was locked? That is the answer.");
+      out.textContent = lines.join("\n");
+    }
+
+    async function ring() {
+      rang = true;
+      const delay = Date.now() - deadline;
+      note("ring", { delay, visibility: document.visibilityState });
+      // One turn of the event loop: pause (does not close the session), swap
+      // the source, play again.
+      audio.pause();
+      audio.src = songUrl ?? SONG;
+      audio.loop = true;
+      try {
+        await audio.play();
+        note("play resolved");
+      } catch (error) {
+        note("play rejected", { error: error.name });
+      }
+      media("Time to stir!", "Chex Mix Timer: test");
+      show();
+    }
+
+    function check(now) {
+      if (!rang && now >= deadline) void ring();
+    }
+
+    function tick() {
+      const now = Date.now();
+      if (lastTick) gaps.push(now - lastTick);
+      lastTick = now;
+      note("tick");
+      check(now);
+    }
+
+    async function begin() {
+      deadline = Date.now() + RUN_MS;
+      rang = false;
+      lastTick = 0;
+      gaps.length = 0;
+      log.length = 0;
+      // Everything up to the first play() runs before any await, inside the
+      // tap: that is what makes it a user gesture.
+      audio.src = silence();
+      audio.loop = true;
+      let playing;
+      try {
+        playing = audio.play();
+      } catch (error) {
+        playing = Promise.reject(error);
+      }
+      playing.then(() => note("keep-awake playing"), (error) => note("keep-awake refused", { error: error.name }));
+      media("Keep-awake test, one minute", "Chex Mix Timer");
+      start.hidden = true;
+      stop.hidden = false;
+      out.textContent = "Running. Lock the phone now.";
+      // The song, fetched now, so nothing depends on the network in a minute.
+      try {
+        songUrl = URL.createObjectURL(await (await fetch(SONG)).blob());
+      } catch {
+        songUrl = null;
+      }
+      timer = setInterval(tick, 1000);
+      // A second clock: a worker's timers are held back less than a page's.
+      worker = new Worker(URL.createObjectURL(new Blob(["setInterval(() => postMessage(Date.now()), 1000);"], { type: "text/javascript" })));
+      worker.onmessage = (event) => check(event.data);
+    }
+
+    function end() {
+      clearInterval(timer);
+      worker?.terminate();
+      audio.pause();
+      audio.removeAttribute("src");
+      start.hidden = false;
+      stop.hidden = true;
+      show();
+    }
+
+    document.addEventListener("visibilitychange", () => {
+      note("visibility", { state: document.visibilityState });
+      if (document.visibilityState === "visible") show();
+    });
+    start.addEventListener("click", () => void begin());
+    stop.addEventListener("click", end);
+  })();
+</script>
+</body>
+</html>

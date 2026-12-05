@@ -126,6 +126,7 @@ refused, because the two differed by one header (see "How alerts work").
   - `src/lib/serviceWorker.ts`: page side of the service worker.
   - Hooks: `src/hooks/useLocalStorage.ts`, `useDisplayMode.ts`.
 - `public/service-worker.js`: push → notification, notification click → wake the page, subscription rotation, offline cache. Plain JS, shipped as-is.
+- `public/keep-awake-test.html` (+ `.json`): an experiment page, not linked from the app. It checks whether an iPhone keeps a Home Screen web app running, screen off, while an inaudible audio track plays. Added 2026-12-05 to decide whether the timer can play the song itself when the phone is asleep; remove it once that is settled.
 - `public/audio/stir-it-up.mp3`: the alarm song (~3 MB).
 - `server/src/index.ts`: Express + BullMQ + web-push. No subscription registry; see below.
 - `server/test/integration.test.mjs`: end-to-end suite for the scheduler.
