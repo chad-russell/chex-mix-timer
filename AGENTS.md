@@ -102,6 +102,20 @@ The backend refuses to start on a VAPID pair that cannot sign, and says
 why. Rotating keys is a `cn` change: see "VAPID keys" below and
 `secrets/secrets.nix` there.
 
+"A round ended and nothing arrived" is answered by the backend's own log,
+which records what became of every push:
+
+```bash
+sudo journalctl -u chex-mix-timer-backend | grep 'job alarm'
+#   delivered                                   reached the push service
+#   subscription rejected as gone (404|410|403) that phone must resubscribe (it does, by itself)
+#   push rejected for good (400 <reason>)       OUR request is wrong; read the reason
+```
+
+Judge a round by its `alarm` job, never by whether a test alert arrived:
+on 2026-12-04 every test alert was delivered and every round's push was
+refused, because the two differed by one header (see "How alerts work").
+
 ## Project Structure & Module Organization
 
 - `src/`: React + TypeScript client.
@@ -175,6 +189,7 @@ Rules that exist because each one was a real failure:
 - **`TTL` is an hour, urgency high** — a dozing phone still gets the alert.
 - **iOS only delivers Web Push to Home Screen apps.** `pushNeedsInstall()` is what the UI's install hint keys off.
 - **Audio needs a gesture, and the gesture does not survive backgrounding or "opened from a notification".** `unlockAudio()` unlocks the single shared `<audio>` element with a real, *unmuted* play of a tiny silent sample, synchronously inside a gesture (a muted play does not count on iPhone). When `playAlarm()` resolves to `null`, the page has been refused and must ask for a tap — the next tap anywhere retries.
+- **Apple's push service is stricter than Google's, and a 400 from it is not "subscription gone".** It refused the `Topic` header a round was sent with (`alarm`) while a test alert's (`test`) passed: 400 on every real round of 2026-12-04, so no iPhone was woken at the end of a round. The server now sends Apple no Topic (optional there; the service worker's `tag` already collapses duplicates). Its 400s are bad requests and are logged with the service's `reason`; only 404/410 (and 403, another key's subscription) mark an endpoint dead.
 - **The service worker always shows a notification for a push** (a push that shows nothing can get the subscription revoked), silently if the visible page is already ringing, under a stable `tag` so local and pushed notifications coalesce.
 - **Health checks name `127.0.0.1`, not `localhost`.** The servers bind IPv4 only; busybox `wget` takes whichever address the resolver returns first, and when that is `::1` a healthy container reads as unhealthy.
 
@@ -200,7 +215,7 @@ Rules that exist because each one was a real failure:
 
 ## Testing Guidelines
 
-- Server: extend `server/test/integration.test.mjs`. It runs the real server process against Redis and a local fake push service and decodes each recorded push the way a browser would. Prefer a new `check(...)` subtest over a new file.
+- Server: extend `server/test/integration.test.mjs`. It runs the real server process against Redis and a local fake push service and decodes each recorded push the way a browser would. Prefer a new `check(...)` subtest over a new file. A second fake stands in for Apple's push service: the server is started with `APPLE_PUSH_ORIGIN` pointing at it, which is what makes the server treat those endpoints as Apple's.
 - Client: no component test framework yet. For behaviour, add a `check(...)` to `e2e/smoke.mjs`. Headless Chromium cannot talk to a real push service, so the suite stubs `PushManager` and models the autoplay rule (no media until a user gesture) explicitly.
 - The browser suite is the only thing that exercises the real client bundle against the real server; it is what caught the client posting to `/api/api/…`. Do not skip it for a change anywhere under `src/`.
 - `npm run lint`, `npm run build`, `npm run server:test` and `npm run e2e` all run in CI on every PR.
