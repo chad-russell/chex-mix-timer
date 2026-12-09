@@ -9,8 +9,12 @@ struct TimerView: View {
     let onReset: () -> Void
     let onRequestAlarms: () -> Void
     let onOpenSettingsApp: () -> Void
-    let onTestAlert: () -> Void
     let onSelectRound: (Int) -> Void
+    let onAdjustTime: (TimeInterval) -> Void
+
+    @State private var isDraggingRing = false
+    @State private var dragRemaining: TimeInterval?
+    @State private var lastDragFraction: Double?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -27,16 +31,6 @@ struct TimerView: View {
 
             alertsPill
                 .padding(.top, 18)
-
-            if let message = alarmController.statusMessage {
-                Text(message)
-                    .font(.system(size: 13, weight: .medium, design: .rounded))
-                    .foregroundStyle(SweaterPalette.pine)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 28)
-                    .padding(.top, 10)
-                    .transition(.opacity)
-            }
 
             if engine.testMode {
                 Text("Test Mode is on — 10s rounds")
@@ -55,14 +49,27 @@ struct TimerView: View {
         }
     }
 
-    // MARK: - Dial
+    // MARK: - Interactive Draggable Dial
+
+    private var displayedRemaining: TimeInterval {
+        dragRemaining ?? engine.remainingSeconds
+    }
+
+    private var displayedProgress: Double {
+        let total = max(1, engine.dialTotalDuration)
+        let elapsed = total - displayedRemaining
+        return min(1, max(0, elapsed / total))
+    }
 
     private var dialView: some View {
         let dialSize: CGFloat = 248
+        let hitSize: CGFloat = 280
         let ringWidth: CGFloat = 11
         let trackRadius = (dialSize - ringWidth) / 2
-        let progress = engine.progress
-        let showArc = engine.phase == .running || engine.phase == .paused
+        let progress = displayedProgress
+        let angle = Angle.degrees(progress * 360 - 90).radians
+        let dotX = cos(angle) * trackRadius
+        let dotY = sin(angle) * trackRadius
 
         return ZStack {
             // Subtle outer white stitch halo
@@ -79,7 +86,7 @@ struct TimerView: View {
                 .frame(width: dialSize - ringWidth, height: dialSize - ringWidth)
 
             // Golden countdown progress arc
-            if showArc && progress > 0.002 {
+            if progress > 0.002 {
                 Circle()
                     .trim(from: 0, to: CGFloat(progress))
                     .stroke(
@@ -88,23 +95,7 @@ struct TimerView: View {
                     )
                     .rotationEffect(.degrees(-90))
                     .frame(width: dialSize - ringWidth, height: dialSize - ringWidth)
-                    .animation(.linear(duration: 0.25), value: progress)
-
-                // White-filled, cranberry-bordered bead at the tip of the arc
-                let angle = Angle.degrees(progress * 360 - 90).radians
-                let dotX = cos(angle) * trackRadius
-                let dotY = sin(angle) * trackRadius
-
-                Circle()
-                    .fill(SweaterPalette.creamText)
-                    .overlay(
-                        Circle()
-                            .stroke(SweaterPalette.cranberry, lineWidth: 2.5)
-                    )
-                    .frame(width: 15, height: 15)
-                    .shadow(color: SweaterPalette.ink.opacity(0.22), radius: 2, y: 1)
-                    .offset(x: dotX, y: dotY)
-                    .animation(.linear(duration: 0.25), value: progress)
+                    .animation(isDraggingRing ? nil : .linear(duration: 0.25), value: progress)
             }
 
             // Cranberry inner dial disc
@@ -123,11 +114,11 @@ struct TimerView: View {
 
             // Center digits + round label
             VStack(spacing: 6) {
-                Text(engine.formattedRemaining)
+                Text(TimerEngine.format(seconds: displayedRemaining))
                     .font(.system(size: 56, weight: .black, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(SweaterPalette.creamText)
-                    .contentTransition(.numericText(countsDown: true))
+                    .contentTransition(isDraggingRing ? .identity : .numericText(countsDown: true))
                     .minimumScaleFactor(0.75)
                     .lineLimit(1)
 
@@ -137,12 +128,81 @@ struct TimerView: View {
                     .foregroundStyle(SweaterPalette.creamText.opacity(0.88))
             }
             .padding(.horizontal, 16)
+
+            // Draggable handle bead on the ring (always available in idle, running, and paused)
+            Circle()
+                .fill(SweaterPalette.creamText)
+                .overlay(
+                    Circle()
+                        .stroke(SweaterPalette.cranberry, lineWidth: isDraggingRing ? 3 : 2.5)
+                )
+                .frame(width: 18, height: 18)
+                .scaleEffect(isDraggingRing ? 1.28 : 1.0)
+                .shadow(
+                    color: SweaterPalette.ink.opacity(isDraggingRing ? 0.34 : 0.22),
+                    radius: isDraggingRing ? 4 : 2,
+                    y: 1
+                )
+                .offset(x: dotX, y: dotY)
+                .animation(isDraggingRing ? .easeOut(duration: 0.1) : .linear(duration: 0.25), value: progress)
+                .animation(.spring(response: 0.2, dampingFraction: 0.7), value: isDraggingRing)
         }
+        .frame(width: hitSize, height: hitSize)
+        .contentShape(Circle())
+        .gesture(
+            DragGesture(minimumDistance: 2)
+                .onChanged { value in
+                    let center = CGPoint(x: hitSize / 2, y: hitSize / 2)
+                    let dx = value.location.x - center.x
+                    let dy = value.location.y - center.y
+                    let distance = hypot(dx, dy)
+
+                    // Only engage ring drag when touching near the ring bezel (not accidental taps on center text)
+                    if !isDraggingRing {
+                        guard distance >= dialSize * 0.28 else { return }
+                        isDraggingRing = true
+                        lastDragFraction = displayedProgress
+                    }
+
+                    // Clockwise fraction from 12 o'clock in [0, 1)
+                    var fraction = (atan2(dy, dx) + .pi / 2) / (2 * .pi)
+                    if fraction < 0 { fraction += 1 }
+
+                    // Prevent wrap-around jump across 12 o'clock
+                    if let prev = lastDragFraction {
+                        if prev < 0.2 && fraction > 0.8 {
+                            fraction = 0
+                        } else if prev > 0.8 && fraction < 0.2 {
+                            fraction = 1
+                        }
+                    }
+                    lastDragFraction = fraction
+
+                    let total = engine.dialTotalDuration
+                    let rawRemaining = total * (1.0 - fraction)
+                    dragRemaining = engine.snapAndClampRemaining(rawRemaining)
+                }
+                .onEnded { _ in
+                    guard isDraggingRing else { return }
+                    let finalRemaining = dragRemaining
+                    isDraggingRing = false
+                    dragRemaining = nil
+                    lastDragFraction = nil
+                    if let finalRemaining {
+                        onAdjustTime(finalRemaining)
+                    }
+                }
+        )
+        .sensoryFeedback(.selection, trigger: dragRemaining)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(engine.formattedRemaining), \(roundSubtitle)")
+        .accessibilityLabel("\(TimerEngine.format(seconds: displayedRemaining)), \(roundSubtitle)")
+        .accessibilityHint("Drag the handle around the ring to adjust remaining time.")
     }
 
     private var roundSubtitle: String {
+        if isDraggingRing {
+            return "SET TIME · ROUND \(engine.currentRound) OF \(engine.totalRounds)"
+        }
         if engine.phase == .paused {
             return "ROUND \(engine.currentRound) OF \(engine.totalRounds) · PAUSED"
         }
@@ -231,18 +291,12 @@ struct TimerView: View {
         HStack(spacing: 8) {
             switch alarmController.authorizationStatus {
             case .authorized:
-                Image(systemName: "bell")
+                Image(systemName: "bell.fill")
                     .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(SweaterPalette.cranberry)
+                    .foregroundStyle(SweaterPalette.pine)
                 Text("Alerts are on")
                     .font(.system(size: 14, weight: .semibold, design: .rounded))
                     .foregroundStyle(SweaterPalette.ink)
-                Button(action: onTestAlert) {
-                    Text("Test alert")
-                        .font(.system(size: 14, weight: .bold, design: .rounded))
-                        .underline()
-                        .foregroundStyle(SweaterPalette.cranberry)
-                }
 
             case .notDetermined:
                 Image(systemName: "bell.slash")

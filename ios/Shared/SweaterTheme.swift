@@ -336,7 +336,7 @@ public struct HolidayBellView: View {
         switch state {
         case .upcoming: SweaterPalette.bellMuted
         case .active: SweaterPalette.creamCard
-        case .completed: SweaterPalette.gold
+        case .completed: SweaterPalette.goldBright
         }
     }
 
@@ -348,10 +348,10 @@ public struct HolidayBellView: View {
         ZStack {
             if state == .active {
                 Circle()
-                    .fill(SweaterPalette.creamCard.opacity(0.9))
+                    .fill(SweaterPalette.creamCard.opacity(0.95))
                     .overlay(
                         Circle()
-                            .stroke(SweaterPalette.gold, lineWidth: 2)
+                            .stroke(SweaterPalette.gold, lineWidth: 2.2)
                     )
                     .frame(width: size + 14, height: size + 14)
             }
@@ -364,6 +364,11 @@ public struct HolidayBellView: View {
                     .font(.system(size: size, weight: .bold))
                     .foregroundStyle(outlineColor)
             }
+            .shadow(
+                color: state == .completed ? SweaterPalette.goldDeep.opacity(0.35) : .clear,
+                radius: 2,
+                y: 1
+            )
         }
         .frame(width: size + 16, height: size + 16)
     }

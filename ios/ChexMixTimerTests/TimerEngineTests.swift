@@ -133,4 +133,57 @@ struct TimerEngineTests {
         #expect(relaunched.currentRound == 1)
         #expect(!relaunched.alarmSilenced)
     }
+
+    @Test("Dragging ring while idle sets custom start time and schedules that duration")
+    func manualAdjustWhileIdle() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let engine = TimerEngine(defaults: makeDefaults(), nowProvider: { now })
+
+        // Drag to 11:02 -> snaps to 11:00 (15s increments)
+        let result = engine.setRemainingSeconds(11 * 60 + 2)
+        #expect(result == nil)
+        #expect(engine.phase == .idle)
+        #expect(engine.formattedRemaining == "11:00")
+        #expect(abs(engine.progress - (4.0 / 15.0)) < 0.001)
+
+        // Starting the round schedules the adjusted 11:00 duration, not 15:00
+        let started = engine.startCurrentRound()
+        #expect(started.duration == 660)
+        #expect(engine.phase == .running)
+        #expect(engine.formattedRemaining == "11:00")
+    }
+
+    @Test("Dragging ring while running reschedules alarm and clamps bounds")
+    func manualAdjustWhileRunningAndPaused() {
+        var clock = Date(timeIntervalSince1970: 1_700_000_000)
+        let engine = TimerEngine(defaults: makeDefaults(), nowProvider: { clock })
+
+        _ = engine.startCurrentRound()
+
+        // Drag down to 5:00 while running -> returns reschedule payload
+        let rescheduled = engine.setRemainingSeconds(300)
+        #expect(rescheduled != nil)
+        #expect(rescheduled?.remaining == 300)
+        #expect(engine.formattedRemaining == "5:00")
+
+        // Clamps below minimum to 0:15 (never accidentally triggers 0:00)
+        let minRescheduled = engine.setRemainingSeconds(0)
+        #expect(minRescheduled?.remaining == 15)
+        #expect(engine.formattedRemaining == "0:15")
+
+        // Clamps above maximum to 15:00
+        let maxRescheduled = engine.setRemainingSeconds(1200)
+        #expect(maxRescheduled?.remaining == 900)
+        #expect(engine.formattedRemaining == "15:00")
+
+        // Adjust while paused updates pausedRemaining cleanly
+        _ = engine.pause()
+        let pausedAdjust = engine.setRemainingSeconds(420)
+        #expect(pausedAdjust == nil)
+        #expect(engine.formattedRemaining == "7:00")
+
+        clock = clock.addingTimeInterval(30)
+        let resumed = engine.resume()
+        #expect(resumed?.remaining == 420)
+    }
 }

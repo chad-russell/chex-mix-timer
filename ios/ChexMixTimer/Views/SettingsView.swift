@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Ugly Sweater themed settings sheet: Test Mode, Alarm Sound selection, AlarmKit status, and Reset.
+/// Ugly Sweater themed settings sheet: System Alarms status, Alarm Song, Reset, and a collapsed Testing section.
 struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
 
@@ -11,6 +11,8 @@ struct SettingsView: View {
     let onOpenSettingsApp: () -> Void
     let onTestAlert: () -> Void
     let onResetBatch: () -> Void
+
+    @State private var showTestingTools = false
 
     var body: some View {
         ZStack {
@@ -24,8 +26,8 @@ struct SettingsView: View {
                     VStack(spacing: 16) {
                         alarmStatusCard
                         soundCard
-                        testModeCard
                         resetCard
+                        testingCard
                         footerInfo
                     }
                     .padding(.horizontal, 20)
@@ -71,16 +73,13 @@ struct SettingsView: View {
                     .background(Capsule().fill(statusBadgeColor))
             }
 
-            Text("Scheduled directly with iOS Alarms so the stir song plays even when your phone is locked, in another app, or on Silent.")
+            Text("Scheduled with iOS Alarms so the stir song plays even when your phone is locked, in another app, or on Silent.")
                 .font(.system(size: 13, weight: .medium, design: .rounded))
                 .foregroundStyle(SweaterPalette.inkMuted)
 
             switch alarmController.authorizationStatus {
             case .authorized:
-                Button(action: onTestAlert) {
-                    Label("Test alarm (5 seconds)", systemImage: "bell.badge.fill")
-                }
-                .buttonStyle(StitchedButtonStyle(variant: .pine))
+                EmptyView()
 
             case .notDetermined:
                 Button(action: onRequestAlarms) {
@@ -93,12 +92,6 @@ struct SettingsView: View {
                     Label("Enable in iOS Settings", systemImage: "gear")
                 }
                 .buttonStyle(StitchedButtonStyle(variant: .cranberry))
-            }
-
-            if let message = alarmController.statusMessage {
-                Text(message)
-                    .font(.system(size: 13, weight: .semibold, design: .rounded))
-                    .foregroundStyle(SweaterPalette.cranberry)
             }
         }
         .padding(18)
@@ -141,24 +134,6 @@ struct SettingsView: View {
         .background(stitchedCardBackground)
     }
 
-    private var testModeCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Toggle(isOn: $engine.testMode) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Test Mode")
-                        .font(.system(size: 16, weight: .heavy, design: .rounded))
-                        .foregroundStyle(SweaterPalette.pine)
-                    Text("Runs 10-second rounds instead of 15 minutes.")
-                        .font(.system(size: 13, weight: .medium, design: .rounded))
-                        .foregroundStyle(SweaterPalette.inkMuted)
-                }
-            }
-            .tint(SweaterPalette.pine)
-        }
-        .padding(18)
-        .background(stitchedCardBackground)
-    }
-
     private var resetCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Batch Controls")
@@ -177,9 +152,52 @@ struct SettingsView: View {
         .background(stitchedCardBackground)
     }
 
+    /// Quiet, collapsed-by-default testing tools tucked away at the bottom of Settings.
+    private var testingCard: some View {
+        DisclosureGroup(isExpanded: $showTestingTools) {
+            VStack(alignment: .leading, spacing: 14) {
+                Toggle(isOn: $engine.testMode) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("10-second rounds")
+                            .font(.system(size: 15, weight: .bold, design: .rounded))
+                            .foregroundStyle(SweaterPalette.ink)
+                        Text("Shortens each round to 10 seconds instead of 15 minutes.")
+                            .font(.system(size: 12, weight: .medium, design: .rounded))
+                            .foregroundStyle(SweaterPalette.inkMuted)
+                    }
+                }
+                .tint(SweaterPalette.pine)
+
+                Divider()
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Button(action: onTestAlert) {
+                        Label("Send 5-second test alarm", systemImage: "bell.badge.fill")
+                            .font(.system(size: 15, weight: .bold, design: .rounded))
+                    }
+                    .buttonStyle(StitchedButtonStyle(variant: .pine))
+
+                    if let message = alarmController.statusMessage {
+                        Text(message)
+                            .font(.system(size: 12, weight: .semibold, design: .rounded))
+                            .foregroundStyle(SweaterPalette.cranberry)
+                    }
+                }
+            }
+            .padding(.top, 12)
+        } label: {
+            Label("Testing", systemImage: "wrench.and.screwdriver")
+                .font(.system(size: 15, weight: .bold, design: .rounded))
+                .foregroundStyle(SweaterPalette.inkMuted)
+        }
+        .tint(SweaterPalette.inkMuted)
+        .padding(16)
+        .background(stitchedCardBackground)
+    }
+
     private var footerInfo: some View {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
-        return Text("Chex Mix Timer v\(version) · 100% on-device")
+        return Text("Chex Mix Timer v\(version)")
             .font(.system(size: 12, weight: .semibold, design: .rounded))
             .foregroundStyle(SweaterPalette.inkMuted)
             .padding(.top, 4)
