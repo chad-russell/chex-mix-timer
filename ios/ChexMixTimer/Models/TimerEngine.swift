@@ -57,6 +57,7 @@ final class TimerEngine {
         static let currentRound = "chexmix.currentRound"
         static let endDate = "chexmix.endDate"
         static let pausedRemaining = "chexmix.pausedRemaining"
+        static let idleCustomRemaining = "chexmix.idleCustomRemaining"
         static let roundDuration = "chexmix.roundDuration"
         static let testMode = "chexmix.testMode"
         static let alarmSoundMode = "chexmix.alarmSoundMode"
@@ -72,6 +73,7 @@ final class TimerEngine {
     private(set) var currentRound: Int = 1
     private(set) var endDate: Date?
     private(set) var pausedRemaining: TimeInterval?
+    private(set) var idleCustomRemaining: TimeInterval?
     private(set) var activeRoundDuration: TimeInterval = TimerEngine.standardRoundSeconds
     private(set) var activeAlarmID: UUID?
     private(set) var alarmSilenced: Bool = false
@@ -80,6 +82,7 @@ final class TimerEngine {
         didSet {
             defaults.set(testMode, forKey: Keys.testMode)
             if phase == .idle {
+                idleCustomRemaining = nil
                 activeRoundDuration = configuredRoundDuration
                 persist()
             }
@@ -122,10 +125,18 @@ final class TimerEngine {
         testMode ? Self.testModeRoundSeconds : Self.standardRoundSeconds
     }
 
+    var dialTotalDuration: TimeInterval {
+        phase == .idle ? configuredRoundDuration : max(1, activeRoundDuration)
+    }
+
+    var dialSnapStep: TimeInterval {
+        dialTotalDuration <= 30 ? 1 : 15
+    }
+
     var remainingSeconds: TimeInterval {
         switch phase {
         case .idle:
-            return configuredRoundDuration
+            return idleCustomRemaining ?? configuredRoundDuration
         case .running:
             guard let endDate else { return activeRoundDuration }
             return max(0, endDate.timeIntervalSince(now))
@@ -139,10 +150,8 @@ final class TimerEngine {
     /// Elapsed fraction in 0...1 for the golden countdown arc around the dial.
     var progress: Double {
         switch phase {
-        case .idle:
-            return 0
-        case .running, .paused:
-            let total = max(1, activeRoundDuration)
+        case .idle, .running, .paused:
+            let total = max(1, dialTotalDuration)
             let elapsed = total - remainingSeconds
             return min(1, max(0, elapsed / total))
         case .ringing:
@@ -165,23 +174,33 @@ final class TimerEngine {
         return String(format: "%d:%02d", minutes, secs)
     }
 
+    /// Snaps and clamps a user-dragged remaining time cleanly within `[step, total]`.
+    func snapAndClampRemaining(_ rawSeconds: TimeInterval) -> TimeInterval {
+        let total = dialTotalDuration
+        let step = dialSnapStep
+        let snapped = (rawSeconds / step).rounded() * step
+        return min(total, max(step, snapped))
+    }
+
     // MARK: - Transitions
 
     @discardableResult
     func startCurrentRound() -> (alarmID: UUID, duration: TimeInterval, round: Int) {
         let current = nowProvider()
         now = current
-        let duration = configuredRoundDuration
+        let fullDuration = configuredRoundDuration
+        let remaining = idleCustomRemaining ?? fullDuration
         let alarmID = UUID()
 
         phase = .running
-        activeRoundDuration = duration
-        endDate = current.addingTimeInterval(duration)
+        activeRoundDuration = fullDuration
+        endDate = current.addingTimeInterval(remaining)
         pausedRemaining = nil
+        idleCustomRemaining = nil
         activeAlarmID = alarmID
         alarmSilenced = false
         persist()
-        return (alarmID, duration, currentRound)
+        return (alarmID, remaining, currentRound)
     }
 
     func pause() -> UUID? {
@@ -218,12 +237,44 @@ final class TimerEngine {
         return (alarmID, left, currentRound)
     }
 
+    /// Manually sets the remaining time (e.g., dragging the dot around the timer ring).
+    /// Returns alarm reschedule details if the timer is currently running.
+    @discardableResult
+    func setRemainingSeconds(_ rawRemaining: TimeInterval) -> (alarmID: UUID, remaining: TimeInterval, round: Int)? {
+        let current = nowProvider()
+        now = current
+        let clamped = snapAndClampRemaining(rawRemaining)
+
+        switch phase {
+        case .idle:
+            idleCustomRemaining = clamped >= configuredRoundDuration ? nil : clamped
+            persist()
+            return nil
+
+        case .running:
+            let alarmID = activeAlarmID ?? UUID()
+            activeAlarmID = alarmID
+            endDate = current.addingTimeInterval(clamped)
+            persist()
+            return (alarmID, clamped, currentRound)
+
+        case .paused:
+            pausedRemaining = clamped
+            persist()
+            return nil
+
+        case .ringing:
+            return nil
+        }
+    }
+
     /// Advances after stirring: rounds 1..3 immediately start the next round; round 4 finishes the batch.
     @discardableResult
     func confirmStirAndAdvance() -> (alarmID: UUID, duration: TimeInterval, round: Int)? {
         let current = nowProvider()
         now = current
         alarmSilenced = false
+        idleCustomRemaining = nil
 
         if currentRound < totalRounds {
             currentRound += 1
@@ -245,6 +296,7 @@ final class TimerEngine {
         phase = .idle
         endDate = nil
         pausedRemaining = nil
+        idleCustomRemaining = nil
         activeAlarmID = nil
         alarmSilenced = false
         activeRoundDuration = configuredRoundDuration
@@ -257,6 +309,7 @@ final class TimerEngine {
         phase = .idle
         endDate = nil
         pausedRemaining = nil
+        idleCustomRemaining = nil
         activeAlarmID = nil
         alarmSilenced = false
         activeRoundDuration = configuredRoundDuration
@@ -269,6 +322,7 @@ final class TimerEngine {
         currentRound = 1
         endDate = nil
         pausedRemaining = nil
+        idleCustomRemaining = nil
         activeAlarmID = nil
         alarmSilenced = false
         activeRoundDuration = configuredRoundDuration
@@ -308,6 +362,7 @@ final class TimerEngine {
         phase = .ringing
         endDate = nil
         pausedRemaining = nil
+        idleCustomRemaining = nil
         alarmSilenced = false
         persist()
     }
@@ -321,6 +376,7 @@ final class TimerEngine {
         activeRoundDuration = Self.standardRoundSeconds
         activeAlarmID = nil
         alarmSilenced = false
+        idleCustomRemaining = nil
 
         switch preset {
         case "running":
@@ -350,6 +406,7 @@ final class TimerEngine {
         defaults.set(currentRound, forKey: Keys.currentRound)
         defaults.set(endDate?.timeIntervalSince1970, forKey: Keys.endDate)
         defaults.set(pausedRemaining, forKey: Keys.pausedRemaining)
+        defaults.set(idleCustomRemaining, forKey: Keys.idleCustomRemaining)
         defaults.set(activeRoundDuration, forKey: Keys.roundDuration)
         defaults.set(activeAlarmID?.uuidString, forKey: Keys.activeAlarmID)
         defaults.set(alarmSilenced, forKey: Keys.alarmSilenced)
@@ -373,6 +430,10 @@ final class TimerEngine {
 
         if let paused = defaults.object(forKey: Keys.pausedRemaining) as? Double {
             pausedRemaining = paused
+        }
+
+        if let customIdle = defaults.object(forKey: Keys.idleCustomRemaining) as? Double {
+            idleCustomRemaining = customIdle
         }
 
         let savedDuration = defaults.double(forKey: Keys.roundDuration)

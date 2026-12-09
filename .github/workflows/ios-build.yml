@@ -103,11 +103,20 @@ jobs:
             --batteryLevel 100
           xcrun simctl install "$SIM_ID" "$APP"
 
+          # Warm up the app once so SpringBoard finishes initial launch and clears the cold-boot delay.
+          xcrun simctl launch "$SIM_ID" "$BUNDLE_ID" "--screenshot-state=idle"
+          sleep 6
+
+          # Capture the Home Screen after first launch (shows icon + display name without first-boot lag).
+          xcrun simctl terminate "$SIM_ID" "$BUNDLE_ID" 2>/dev/null || true
+          sleep 2
+          xcrun simctl io "$SIM_ID" screenshot "screenshots/00-homescreen.png"
+
           idx=1
           for state in idle running alarm recipe settings; do
             xcrun simctl terminate "$SIM_ID" "$BUNDLE_ID" 2>/dev/null || true
             xcrun simctl launch "$SIM_ID" "$BUNDLE_ID" "--screenshot-state=${state}"
-            sleep 3
+            sleep 4
             xcrun simctl io "$SIM_ID" screenshot "screenshots/0${idx}-${state}.png"
             idx=$((idx + 1))
           done

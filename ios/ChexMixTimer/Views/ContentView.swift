@@ -34,8 +34,10 @@ struct ContentView: View {
             }
         }
         .animation(.easeInOut(duration: 0.25), value: engine.phase == .ringing)
+        .preferredColorScheme(engine.phase == .ringing ? .dark : .light)
         .sheet(isPresented: $showRecipe) {
             RecipeView()
+                .preferredColorScheme(.light)
         }
         .sheet(isPresented: $showSettings) {
             SettingsView(
@@ -47,6 +49,7 @@ struct ContentView: View {
                 onTestAlert: handleTestAlert,
                 onResetBatch: handleResetBatch
             )
+            .preferredColorScheme(.light)
         }
         .onAppear {
             #if DEBUG
@@ -95,8 +98,8 @@ struct ContentView: View {
                     onReset: handleResetBatch,
                     onRequestAlarms: handleRequestAlarms,
                     onOpenSettingsApp: handleOpenSettingsApp,
-                    onTestAlert: handleTestAlert,
-                    onSelectRound: handleSelectRound
+                    onSelectRound: handleSelectRound,
+                    onAdjustTime: handleAdjustTime
                 )
 
                 FairIsleBottomBorder()
@@ -250,6 +253,20 @@ struct ContentView: View {
     private func handleTestAlert() {
         Task {
             await alarmController.scheduleTestAlert(soundMode: engine.alarmSoundMode)
+        }
+    }
+
+    private func handleAdjustTime(_ newRemaining: TimeInterval) {
+        if let rescheduled = engine.setRemainingSeconds(newRemaining) {
+            Task {
+                await alarmController.scheduleRoundAlarm(
+                    id: rescheduled.alarmID,
+                    duration: rescheduled.remaining,
+                    round: rescheduled.round,
+                    totalRounds: engine.totalRounds,
+                    soundMode: engine.alarmSoundMode
+                )
+            }
         }
     }
 
