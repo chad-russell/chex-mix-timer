@@ -39,5 +39,6 @@ dist-ssr
 ios/*.xcodeproj/
 ios/DerivedData/
 ios/build/
+ios/screenshots/
 *.xcuserstate
 

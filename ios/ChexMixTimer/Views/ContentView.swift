@@ -12,6 +12,9 @@ struct ContentView: View {
 
     @State private var showRecipe = false
     @State private var showSettings = false
+    #if DEBUG
+    @State private var isScreenshotMode = false
+    #endif
 
     private let ticker = Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()
 
@@ -46,17 +49,28 @@ struct ContentView: View {
             )
         }
         .onAppear {
+            #if DEBUG
+            if applyScreenshotLaunchArgumentIfNeeded() {
+                return
+            }
+            #endif
             wireExternalAlarmSync()
             alarmController.startObserving()
             alarmController.refreshAuthorizationStatus()
             syncClockAndAudio()
         }
         .onReceive(ticker) { _ in
+            #if DEBUG
+            if isScreenshotMode { return }
+            #endif
             if engine.phase == .running {
                 syncClockAndAudio()
             }
         }
         .onChange(of: scenePhase) { _, newPhase in
+            #if DEBUG
+            if isScreenshotMode { return }
+            #endif
             if newPhase == .active {
                 alarmController.refreshAuthorizationStatus()
                 syncClockAndAudio()
@@ -238,4 +252,41 @@ struct ContentView: View {
             await alarmController.scheduleTestAlert(soundMode: engine.alarmSoundMode)
         }
     }
+
+    #if DEBUG
+    @discardableResult
+    private func applyScreenshotLaunchArgumentIfNeeded() -> Bool {
+        let prefix = "--screenshot-state="
+        guard let arg = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix(prefix) }) else {
+            return false
+        }
+        let state = String(arg.dropFirst(prefix.count))
+        isScreenshotMode = true
+        showRecipe = false
+        showSettings = false
+
+        switch state {
+        case "idle":
+            engine.applyScreenshotPreset("idle")
+            alarmController.applyScreenshotOverride(status: .notDetermined)
+        case "running":
+            engine.applyScreenshotPreset("running")
+            alarmController.applyScreenshotOverride(status: .authorized)
+        case "alarm":
+            engine.applyScreenshotPreset("alarm")
+            alarmController.applyScreenshotOverride(status: .authorized, alerting: true)
+        case "recipe":
+            engine.applyScreenshotPreset("idle")
+            alarmController.applyScreenshotOverride(status: .authorized)
+            showRecipe = true
+        case "settings":
+            engine.applyScreenshotPreset("idle")
+            alarmController.applyScreenshotOverride(status: .authorized)
+            showSettings = true
+        default:
+            return false
+        }
+        return true
+    }
+    #endif
 }

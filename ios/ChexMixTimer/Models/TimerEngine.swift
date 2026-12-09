@@ -312,6 +312,37 @@ final class TimerEngine {
         persist()
     }
 
+    #if DEBUG
+    /// Configures deterministic visual states for CI Simulator screenshots.
+    func applyScreenshotPreset(_ preset: String) {
+        let current = nowProvider()
+        now = current
+        testMode = false
+        activeRoundDuration = Self.standardRoundSeconds
+        activeAlarmID = nil
+        alarmSilenced = false
+
+        switch preset {
+        case "running":
+            currentRound = 2
+            phase = .running
+            // 9:41 remaining (matches the Ugly Sweater design & classic Apple screenshot time)
+            endDate = current.addingTimeInterval(9 * 60 + 41)
+            pausedRemaining = nil
+        case "alarm":
+            currentRound = 2
+            phase = .ringing
+            endDate = nil
+            pausedRemaining = nil
+        default:
+            currentRound = 1
+            phase = .idle
+            endDate = nil
+            pausedRemaining = nil
+        }
+    }
+    #endif
+
     // MARK: - Persistence
 
     private func persist() {
