@@ -20,6 +20,8 @@
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>NSAlarmKitUsageDescription</key>
 	<string>Chex Mix Timer schedules system alarms so the stir song plays at the end of each 15-minute round, even while your phone is locked or on silent.</string>
 	<key>NSSupportsLiveActivities</key>
