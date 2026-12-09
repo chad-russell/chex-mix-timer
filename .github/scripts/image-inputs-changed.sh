@@ -19,7 +19,7 @@ set -u
 # Not inputs: prose, the test suites, the workflow machinery, and the
 # state of AI coding tools. (The build-and-publish workflow itself is an
 # input: a change there should be exercised end to end once.)
-noninput='(^README\.md$|^AGENTS\.md$|^LICENSE$|^\.gitignore$|^\.github/|^e2e/|^server/test/|^\.crush/|^pnpm-lock\.yaml$)'
+noninput='(^README\.md$|^AGENTS\.md$|^LICENSE$|^\.gitignore$|^\.github/|^e2e/|^server/test/|^\.crush/|^pnpm-lock\.yaml$|^ios/)'
 workflow='.github/workflows/build-and-publish.yml'
 
 say() { echo "$1"; exit 0; }
