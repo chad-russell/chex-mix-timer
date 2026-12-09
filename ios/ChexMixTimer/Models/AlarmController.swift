@@ -23,12 +23,24 @@ final class AlarmController {
     private var observationTask: Task<Void, Never>?
     private var activeRoundAlarmID: UUID?
     private var activeTestAlarmID: UUID?
+    #if DEBUG
+    private var isScreenshotOverride = false
+    #endif
 
     var onExternalAlarmChange: ((_ isPaused: Bool, _ isAlerting: Bool, _ isDismissed: Bool) -> Void)?
 
     init() {
         refreshAuthorizationStatus()
     }
+
+    #if DEBUG
+    func applyScreenshotOverride(status: AlarmAuthorizationStatus, alerting: Bool = false) {
+        isScreenshotOverride = true
+        authorizationStatus = status
+        isSystemAlarmAlerting = alerting
+        statusMessage = nil
+    }
+    #endif
 
     func startObserving() {
         guard observationTask == nil else { return }
@@ -40,6 +52,9 @@ final class AlarmController {
     }
 
     func refreshAuthorizationStatus() {
+        #if DEBUG
+        if isScreenshotOverride { return }
+        #endif
         switch AlarmManager.shared.authorizationState {
         case .notDetermined:
             authorizationStatus = .notDetermined

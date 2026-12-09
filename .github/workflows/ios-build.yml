@@ -42,9 +42,14 @@ jobs:
           import json, sys
           data = json.load(sys.stdin)["devices"]
           ios_runtimes = sorted([k for k in data if "iOS" in k], reverse=True)
-          for rt in ios_runtimes:
-              for d in data[rt]:
-                  if d.get("isAvailable"):
+          # Prefer a Pro Max simulator (6.9" App Store screenshot size), otherwise first available iPhone.
+          for prefer_pro_max in (True, False):
+              for rt in ios_runtimes:
+                  for d in data[rt]:
+                      if not d.get("isAvailable"):
+                          continue
+                      if prefer_pro_max and "Pro Max" not in d.get("name", ""):
+                          continue
                       print(d["udid"])
                       sys.exit(0)
           sys.exit(1)
@@ -76,3 +81,42 @@ jobs:
           test -f "$APP/stir-it-up.mp3"
           test -f "$APP/stir-it-up-clip.mp3"
           echo "Verified Info.plist keys and root audio files in built bundles."
+
+      - name: Capture iOS 26 Simulator screenshots
+        working-directory: ios
+        run: |
+          SIM_ID="${{ steps.sim.outputs.udid }}"
+          APP="DerivedData/Build/Products/Debug-iphonesimulator/ChexMixTimer.app"
+          BUNDLE_ID="io.crussell.chexmixtimer"
+
+          mkdir -p screenshots
+          xcrun simctl boot "$SIM_ID" 2>/dev/null || true
+          xcrun simctl bootstatus "$SIM_ID" -b
+          xcrun simctl status_bar "$SIM_ID" override \
+            --time "9:41" \
+            --dataNetwork wifi \
+            --wifiMode active \
+            --wifiBars 3 \
+            --cellularMode active \
+            --cellularBars 4 \
+            --batteryState charged \
+            --batteryLevel 100
+          xcrun simctl install "$SIM_ID" "$APP"
+
+          idx=1
+          for state in idle running alarm recipe settings; do
+            xcrun simctl terminate "$SIM_ID" "$BUNDLE_ID" 2>/dev/null || true
+            xcrun simctl launch "$SIM_ID" "$BUNDLE_ID" "--screenshot-state=${state}"
+            sleep 3
+            xcrun simctl io "$SIM_ID" screenshot "screenshots/0${idx}-${state}.png"
+            idx=$((idx + 1))
+          done
+
+          ls -lh screenshots/
+
+      - name: Upload iOS Simulator screenshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-simulator-screenshots
+          path: ios/screenshots/*.png
+          retention-days: 30
